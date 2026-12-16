@@ -8,12 +8,12 @@ const source = fs.readFileSync(path.join(root, 'enshrouded_manager/static/mods.j
 
 function fixture() {
   const elements = new Map(), requests = [];
-  let permission = true, logs = false, selected = 'assigned', refresh;
+  let permission = true, logs = false, selected = 'assigned', hidden = false, refresh;
   const state = {server: {running: false}};
   const get = id => {
     if (!elements.has(id)) elements.set(id, {
       events: {}, attributes: {}, value: '',
-      classList: {contains: () => true, toggle() {}, add() {}, remove() {}},
+      classList: {contains: name => name === 'active' || (name === 'hidden' && id === 'mods' && hidden), toggle() {}, add() {}, remove() {}},
       addEventListener(t, h) {this.events[t] = h;},
       setAttribute(k, v) {this.attributes[k] = v;},
       removeAttribute(k) {delete this.attributes[k];},
@@ -32,7 +32,7 @@ function fixture() {
     },
   });
   return {get, requests, state, refresh: () => refresh(), setPermission(v) {permission = v;},
-    setLogs(v) {logs = v;}, setSelected(v) {selected = v;}};
+    setLogs(v) {logs = v;}, setSelected(v) {selected = v;}, setHidden(v) {hidden = v;}};
 }
 
 test('ordinary user with Mods can manage selected server; revocation stops reads and mutations', async () => {
@@ -65,6 +65,20 @@ test('running and changed servers prevent mutations; EML log still requires Logs
   f.state.server.running = false; f.setSelected('other');
   await f.get('emlToggle').events.click();
   assert.ok(f.requests.every(r => !r.options));
+});
+
+test('switching to a server with EML hidden clears its old controls without fetching mods', async () => {
+  const f = fixture();
+  f.setLogs(true);
+  await f.refresh();
+  assert.ok(f.get('emlLog').attributes.href);
+  f.setHidden(true);
+  f.setSelected('bellwright');
+  await f.refresh();
+  await f.get('emlToggle').events.click();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.get('emlToggle').disabled, true);
+  assert.equal(f.get('emlLog').attributes.href, undefined);
 });
 
 test('account editor persists selectable Mods; tab uses permission while global updater stays admin only', () => {

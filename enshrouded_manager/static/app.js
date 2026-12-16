@@ -29,6 +29,15 @@ function selectedInstance() {
   return state.selected_instance || {};
 }
 
+function isEnshroudedInstance(instance = selectedInstance()) {
+  return !!instance.id && (instance.game || "enshrouded") === "enshrouded";
+}
+
+function instanceGameName(instance) {
+  const game = instance.game || "enshrouded";
+  return ({ enshrouded: "Enshrouded", bellwright: "Bellwright" })[game] || game;
+}
+
 function selectedInstanceId() {
   return activeInstanceId || selectedInstance().id;
 }
@@ -259,7 +268,8 @@ function renderStatus() {
   const inst = selectedInstance();
   const select = document.querySelector("#instanceSelect");
   if (document.activeElement !== select) {
-    select.innerHTML = (state.instances || []).map(item => `<option value="${item.id}">${item.name}</option>`).join("");
+    select.replaceChildren(...(state.instances || []).map(item =>
+      new Option(`${item.name} - ${instanceGameName(item)}`, item.id)));
     if (inst.id) select.value = inst.id;
   }
   document.querySelector("#stateDot").classList.toggle("running", !!s.running);
@@ -297,12 +307,15 @@ function firstVisibleSubTab(section) {
 
 function activateTab(tab, section = "") {
   const parentSection = section || parentSectionForTab(tab);
-  const targetTab = tab || firstVisibleSubTab(parentSection) || "dashboard";
+  const subButton = document.querySelector(`#subNav [data-tab="${tab}"]`);
+  const targetTab = (subButton?.classList.contains("hidden") ? "" : tab)
+    || firstVisibleSubTab(parentSection) || "dashboard";
+  const targetSection = parentSectionForTab(targetTab);
   document.querySelectorAll("nav button, #subNav button, .tab").forEach(el => el.classList.remove("active"));
   document.querySelectorAll("#subNav .sub-nav-group").forEach(el => el.classList.add("hidden"));
-  if (parentSection) {
-    document.querySelector(`nav button[data-nav-section="${parentSection}"]`)?.classList.add("active");
-    document.querySelector(`#subNav [data-subnav="${parentSection}"]`)?.classList.remove("hidden");
+  if (targetSection) {
+    document.querySelector(`nav button[data-nav-section="${targetSection}"]`)?.classList.add("active");
+    document.querySelector(`#subNav [data-subnav="${targetSection}"]`)?.classList.remove("hidden");
     document.querySelector(`#subNav [data-tab="${targetTab}"]`)?.classList.add("active");
   } else {
     document.querySelector(`nav button[data-tab="${targetTab}"]`)?.classList.add("active");
@@ -312,15 +325,19 @@ function activateTab(tab, section = "") {
 }
 
 function renderAccess() {
+  const enshrouded = isEnshroudedInstance();
   document.querySelectorAll("[data-admin-only]").forEach(el => el.classList.toggle("hidden", !isAdmin()));
   document.querySelectorAll("[data-invites-only]").forEach(el => el.classList.toggle("hidden", !canManageInvites()));
   document.querySelectorAll("[data-users-only]").forEach(el => el.classList.toggle("hidden", !canViewUsers()));
-  document.querySelectorAll("[data-permission]").forEach(el => {
-    const gameMismatch = el.hasAttribute("data-enshrouded-only") && selectedInstance().game === "bellwright";
-    el.classList.toggle("hidden", gameMismatch || !can(el.dataset.permission));
+  document.querySelectorAll("[data-permission], [data-enshrouded-only]").forEach(el => {
+    const gameMismatch = el.hasAttribute("data-enshrouded-only") && !enshrouded;
+    const permissionMissing = el.dataset.permission && !can(el.dataset.permission);
+    el.classList.toggle("hidden", gameMismatch || !!permissionMissing);
   });
   document.querySelector("#managerForm").classList.toggle("hidden", !isAdmin());
   document.querySelector("#newUserForm")?.classList.toggle("hidden", !isAdmin());
+  const hiddenActive = document.querySelector("#subNav button.active.hidden");
+  if (hiddenActive) activateTab("", hiddenActive.dataset.parentSection);
   const visibleActive = document.querySelector("nav button.active:not(.hidden), #subNav button.active:not(.hidden)");
   if (!visibleActive) {
     const first = document.querySelector("nav button:not(.hidden)");
@@ -1051,7 +1068,7 @@ function renderInstructions() {
       <p>Use password reset when a user cannot sign in. Admins can also create and edit manager accounts directly.</p>
     `));
   }
-  if (can("mods")) {
+  if (can("mods") && isEnshroudedInstance()) {
     parts.push(instructionSection("EML Mods", `
       <p>Open Server Setup &amp; Config &gt; Mods (EML) and stop the selected server before changing mods. Mods permission applies only to your assigned or owned servers. Admins and new server owners receive it by default.</p>
       <p>Upload only self-contained EML-compatible Lua patch mod ZIPs containing mod.json and src/mod.lua. Check the author's EML, game-version and client/server requirements.</p>

@@ -44,6 +44,22 @@ function fixture(selected) {
   return { context, requests, storage, elements };
 }
 
+test('server picker labels matching names by game and supports legacy Enshrouded entries', () => {
+  const enshrouded = {id: 'pathfinders', name: 'Pathfinders'};
+  const bellwright = {id: 'pathfinders-2', name: 'Pathfinders', game: 'bellwright'};
+  const picker = {replaceChildren(...options) { this.options = options; }};
+  const context = {
+    state: {instances: [enshrouded, bellwright]}, selectedInstance: () => bellwright,
+    currentUser: () => ({}), location: {host: 'localhost'}, updateActionDirty: false,
+    Option: function (text, value) { this.text = text; this.value = value; },
+    document: {querySelector: selector => selector === '#instanceSelect' ? picker : {classList: {toggle() {}}}},
+  };
+  vm.runInNewContext(`${extract('function instanceGameName(', 'function selectedInstanceId(')}\n${extract('function renderStatus()', 'function parentSectionForTab(')}\nrenderStatus();`, context);
+  assert.equal(picker.options[0].text, 'Pathfinders - Enshrouded');
+  assert.equal(picker.options[1].text, 'Pathfinders - Bellwright');
+  assert.equal(picker.value, bellwright.id);
+});
+
 test('empty manager clears stale selection and skips instance-only polling', async () => {
   const f = fixture(null);
   await vm.runInContext('refresh()', f.context);

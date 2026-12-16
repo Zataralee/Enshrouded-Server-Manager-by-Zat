@@ -27,9 +27,17 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 
-APP_VERSION = "0.9.7.0a"
+APP_VERSION = "0.9.7.1a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.7.1a",
+        "date": "2026-12-15",
+        "changes": [
+            "Added the game name to each server in the dashboard picker.",
+            "Limited EML tabs, controls, and server-specific API requests to Enshrouded instances.",
+        ],
+    },
     {
         "version": "0.9.7.0a",
         "date": "2026-12-15",
@@ -1414,14 +1422,17 @@ def mods_instance_for_user(user, instance_id=None):
     require_permission(user, "mods")
     visible = visible_instances_for_user(user)
     if instance_id:
-        for inst in visible:
-            if inst["id"] == instance_id:
-                return inst
-        raise PermissionError("This server is not assigned to your account")
-    if not visible:
-        raise PermissionError("No server is assigned to your account")
-    wanted = config().get("selected_instance_id")
-    return next((inst for inst in visible if inst["id"] == wanted), visible[0])
+        inst = next((item for item in visible if item["id"] == instance_id), None)
+        if inst is None:
+            raise PermissionError("This server is not assigned to your account")
+    else:
+        if not visible:
+            raise PermissionError("No server is assigned to your account")
+        wanted = config().get("selected_instance_id")
+        inst = next((item for item in visible if item["id"] == wanted), visible[0])
+    if (inst.get("game") or "enshrouded") != "enshrouded":
+        raise PermissionError("EML is available only for Enshrouded servers.")
+    return inst
 
 
 def visible_instances_for_user(user):

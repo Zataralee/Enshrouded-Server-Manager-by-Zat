@@ -10,7 +10,7 @@ test('EML download stays separate from mutations and follows the selected server
   const elements=new Map(), requests=[];
   let selected='one',refresh;
   const get=id=>{
-    if(!elements.has(id))elements.set(id,{events:{},attributes:{},classList:{contains:()=>true,toggle(){},add(){},remove(){}},
+    if(!elements.has(id))elements.set(id,{events:{},attributes:{},classList:{contains:name=>name==='active',toggle(){},add(){},remove(){}},
       addEventListener(t,h){this.events[t]=h;},setAttribute(k,v){this.attributes[k]=v;},removeAttribute(k){delete this.attributes[k];},
       querySelectorAll:()=>[],replaceChildren(){},value:''});
     return elements.get(id);

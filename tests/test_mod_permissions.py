@@ -119,6 +119,16 @@ class ModPermissionsTests(unittest.TestCase):
             error.close()
             return error.code
 
+    def test_bellwright_cannot_use_enshrouded_mod_routes(self):
+        manager.update_instance_metadata(self.assigned["id"], game="bellwright")
+        user = manager.create_manager_user({"username": "ordinary", "password": "test",
+                                            "assigned_instance_ids": [self.assigned["id"]]})
+        manager.update_manager_user(user["id"], {"permissions": ["mods"]})
+        self.start_http(manager.find_user(user_id=user["id"]))
+        self.assertEqual(403, self.request("/api/mods", "GET"))
+        self.assertEqual(403, self.request("/api/mods/loader", "POST"))
+        self.adapter.assert_not_called()
+
     def test_ordinary_user_grant_revoke_and_all_mod_routes_enforce_scope(self):
         user = manager.create_manager_user({"username": "ordinary", "password": "test",
                                             "assigned_instance_ids": [self.assigned["id"]]})
