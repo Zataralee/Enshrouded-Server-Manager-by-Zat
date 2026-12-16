@@ -60,6 +60,7 @@
         <button data-tab="settings" data-parent-section="server" data-permission="settings">Server Config</button>
         <button data-tab="mods" data-parent-section="server" data-permission="mods" data-enshrouded-only>Mods (EML)</button>
         <button class="hidden" data-tab="bellwrightMods" data-parent-section="server" data-permission="mods" data-bellwright-only>Bellwright Mods</button>
+        <button class="hidden" data-tab="bellwrightFiles" data-parent-section="server" data-bellwright-only data-admin-only="true">Files</button>
         <button data-tab="accounts" data-parent-section="server" data-permission="accounts" data-enshrouded-only>Game Server Accounts</button>
         <button data-tab="saves" data-parent-section="server" data-permission="saves">Saves & Backups</button>
         <button data-tab="webhooks" data-parent-section="server" data-permission="settings">Webhooks</button>
@@ -181,6 +182,24 @@
         <button type="submit">Save Configuration</button>
         <button type="button" id="bellwrightModCloseConfig">Close</button>
       </form>
+    </section>
+
+    <section id="bellwrightFiles" class="tab hidden" data-bellwright-only data-admin-only="true">
+      <div class="grid two">
+        <div class="panel">
+          <h2>Bellwright Files</h2>
+          <p id="bellwrightFilesPath"></p>
+          <div class="actions"><button id="bellwrightFilesUp" type="button">Up one folder</button><button id="bellwrightFilesReload" type="button">Refresh</button></div>
+          <div id="bellwrightFilesList" class="list"></div>
+          <p id="bellwrightFilesStatus" role="status" aria-live="polite"></p>
+        </div>
+        <form id="bellwrightFilesEditor" class="panel form-grid hidden">
+          <h2 id="bellwrightFilesTitle">File preview</h2>
+          <p class="form-note">Stop Bellwright to save changes to a configuration file.</p>
+          <label class="wide-field">File contents <textarea name="content" rows="18" spellcheck="false"></textarea></label>
+          <button type="submit">Save File</button>
+        </form>
+      </div>
     </section>
 
     <section id="setup" class="tab">
@@ -542,9 +561,10 @@
     <button id="closeUpdateProgress" type="button" hidden>Close</button>
   </dialog>
   <script src="/logs.js?v=20261106-downloads"></script>
-  <script src="/app.js?v=20261215-bellwright-mods"></script>
+  <script src="/app.js?v=20261216-bellwright-files"></script>
   <script src="/mods.js?v=20261215-game-labels"></script>
-  <script src="/bellwright-mods.js?v=20261215-bellwright-workshop"></script>
+  <script src="/bellwright-mods.js?v=20261216-village-pact"></script>
+  <script src="/bellwright-files.js?v=20261216-bellwright-files"></script>
   <script src="/eml-updates.js?v=20261106-eml-updates"></script>
 </body>
 </html>

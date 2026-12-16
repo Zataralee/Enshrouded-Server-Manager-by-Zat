@@ -86,6 +86,11 @@ class InstallBootstrapTests(unittest.TestCase):
                 settings = manager.load_json(manager.instance_config_path(instance_id), {})
                 command = manager.bellwright_command(manager.instance_exe_path(instance_id), settings)
                 self.assertIn("-SaveFile=World", command)
+                self.assertIn("-PlatformMode=Crossplay", command)
+                steam = {**settings, "platformMode": "Steam", "villagePactAdminSteamId": "76561198000000000"}
+                self.assertIn("-PlatformMode=Steam", manager.bellwright_command(manager.instance_exe_path(instance_id), steam))
+                with self.assertRaisesRegex(ValueError, "requires Steam"):
+                    manager.bellwright_command(manager.instance_exe_path(instance_id), {**steam, "platformMode": "Crossplay"})
                 self.assertIn(f"-Port={7777 + index}", command)
                 target = manager.instance_save_path(instance_id) / "World_auto.sav"
                 if mode == "import":

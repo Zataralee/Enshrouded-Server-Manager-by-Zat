@@ -332,7 +332,8 @@ function renderAccess() {
   document.querySelectorAll("[data-permission], [data-enshrouded-only], [data-bellwright-only]").forEach(el => {
     const gameMismatch = (el.hasAttribute("data-enshrouded-only") && !enshrouded)
       || (el.hasAttribute("data-bellwright-only") && selectedInstance().game !== "bellwright");
-    const permissionMissing = el.dataset.permission && !can(el.dataset.permission);
+    const permissionMissing = (el.dataset.permission && !can(el.dataset.permission))
+      || (el.hasAttribute("data-admin-only") && !isAdmin());
     el.classList.toggle("hidden", gameMismatch || !!permissionMissing);
   });
   document.querySelector("#managerForm").classList.toggle("hidden", !isAdmin());
@@ -359,7 +360,11 @@ function renderServerForm() {
       ${field("Game port", "gamePort", c.gamePort, "number")}
       ${field("Query port", "queryPort", c.queryPort, "number")}
       ${field("Ping port", "pingPort", c.pingPort, "number")}
+      <label>Platform mode <select name="platformMode"><option value="Crossplay">Crossplay</option><option value="Steam">Steam only</option></select></label>
+      ${isAdmin() ? field("Village Pact in-game admin (SteamID64)", "villagePactAdminSteamId", c.villagePactAdminSteamId) : ""}
+      <p class="form-note">Village Pact Host supports one in-game admin and requires Steam mode.</p>
       <button type="submit">Save Server Config</button>`;
+    document.querySelector("#serverForm [name=platformMode]").value = c.platformMode || "Crossplay";
     document.querySelector("#rawConfig").value = JSON.stringify(c, null, "\t");
     return;
   }
@@ -1122,6 +1127,7 @@ async function refresh() {
   renderStatus();
   renderAccess();
   window.bellwrightMods?.refresh();
+  window.bellwrightFiles?.refresh();
   renderInstances();
   renderNewInstallDefaults();
   renderInstallJobs();

@@ -27,9 +27,18 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 
-APP_VERSION = "0.9.7.2a"
+APP_VERSION = "0.9.7.3a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.7.3a",
+        "date": "2026-12-16",
+        "changes": [
+            "Added an administrator-only Bellwright file browser and text configuration editor.",
+            "Added Steam and Crossplay modes and the optional Village Pact in-game admin SteamID64.",
+            "Clarified the separate Village Pact Host requirement in the Bellwright Mods tab.",
+        ],
+    },
     {
         "version": "0.9.7.2a",
         "date": "2026-12-15",
@@ -336,6 +345,7 @@ import update_runtime
 import log_downloads
 import eml_updates
 import bellwright_mods
+import bellwright_files
 BUNDLED_VENDOR_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "vendor"
 DATA_DIR = APP_DIR / "data"
 MANAGER_CONFIG = DATA_DIR / "manager_config.json"
@@ -876,8 +886,16 @@ class ServerSupervisor:
                 creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
                 if hasattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB"):
                     creationflags |= subprocess.CREATE_BREAKAWAY_FROM_JOB
-            command = (bellwright_command(exe, load_json(instance_config_path(self.instance_id), {}))
-                       if bellwright else [str(exe)])
+            command = [str(exe)]
+            process_options = {}
+            if bellwright:
+                settings = load_json(instance_config_path(self.instance_id), {})
+                command = bellwright_command(exe, settings)
+                environment = dict(os.environ)
+                environment.pop("VILLAGE_PACT_ADMIN_STEAM_ID", None)
+                if settings.get("villagePactAdminSteamId"):
+                    environment["VILLAGE_PACT_ADMIN_STEAM_ID"] = settings["villagePactAdminSteamId"]
+                process_options["env"] = environment
             self.process = subprocess.Popen(
                 command,
                 cwd=str(server_dir),
@@ -885,6 +903,7 @@ class ServerSupervisor:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 creationflags=creationflags,
+                **process_options,
             )
             self._started_ts = time.time()
             self.started_at = now_iso()
@@ -1685,13 +1704,21 @@ def bellwright_command(exe, settings):
     slots = int(settings["slotCount"])
     if not 1 <= slots <= 45:
         raise ValueError("Bellwright player slots must be between 1 and 45.")
+    platform = settings.get("platformMode", "Crossplay")
+    if platform not in ("Crossplay", "Steam"):
+        raise ValueError("Choose Steam or Crossplay as the platform mode.")
+    village_admin = settings.get("villagePactAdminSteamId", "")
+    if not isinstance(village_admin, str) or (village_admin and not re.fullmatch(r"7656[0-9]{13}", village_admin)):
+        raise ValueError("Enter a 17-digit SteamID64 for the Village Pact host admin.")
+    if village_admin and platform != "Steam":
+        raise ValueError("Village Pact host admin requires Steam platform mode.")
     for value in (settings["name"], settings.get("password", "")):
         if not isinstance(value, str) or len(value) > 64 or any(c in value for c in '\\"\r\n\0'):
             raise ValueError("Bellwright names and passwords allow up to 64 characters without quotes or backslashes.")
     project_dir = exe.resolve().parents[2]
     log_file = project_dir.parent / "logs" / "bellwright.log"
     command = [str(exe), f"Karvenia_08?listen?MaxSessionPlayers={slots}",
-               "-PlatformMode=Crossplay", f"-ServerName={settings['name']}", "-SaveFile=World",
+               f"-PlatformMode={platform}", f"-ServerName={settings['name']}", "-SaveFile=World",
                f"-Port={game_port}", f"-QueryPort={query_port}", f"-PingPort={ping_port}",
                f"-UserDir={project_dir}", f"-abslog={log_file}",
                f"-ModsDir={project_dir / 'Content' / 'Mods'}",
@@ -4055,6 +4082,14 @@ class Handler(SimpleHTTPRequestHandler):
                     if not self.require_admin():
                         return
                     return self.send_json(eml_updater().status())
+                if route.path == "/api/bellwright/files":
+                    if not self.require_admin():
+                        return
+                    query = parse_qs(route.query)
+                    inst = get_instance_for_user(self.current_user(), query.get("instance_id", [None])[0])
+                    if not is_bellwright(inst):
+                        raise PermissionError("Select a Bellwright server to browse its files.")
+                    return self.send_json(bellwright_files.read(inst["path"], query.get("path", [""])[0]))
                 if route.path in {"/api/bellwright/mods", "/api/bellwright/mods/config"}:
                     if not self.require_perm("mods"):
                         return
@@ -4280,6 +4315,18 @@ class Handler(SimpleHTTPRequestHandler):
                 with STEAMCMD_LOCK:
                     ensure_steamcmd()
                 return self.send_json({"ok": True, "steamcmd": str(steamcmd_path())})
+            if route == "/api/bellwright/files":
+                if not self.require_admin():
+                    return
+                body = self.json_body(max_bytes=6 * bellwright_files.TEXT_LIMIT + 4096)
+                inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
+                if not is_bellwright(inst):
+                    raise PermissionError("Select a Bellwright server to edit its files.")
+                sup = supervisor(inst["id"])
+                with sup.lock:
+                    if sup.status().get("running") or sup.activity != "idle":
+                        raise ValueError("Stop the Bellwright server before editing configurations.")
+                    return self.send_json(bellwright_files.save(inst["path"], body.get("path"), body.get("revision"), body.get("text")))
             if route in {"/api/bellwright/mods/upload", "/api/bellwright/mods/workshop",
                          "/api/bellwright/mods/enable", "/api/bellwright/mods/config"}:
                 upload = route.endswith("/upload")
@@ -4423,9 +4470,13 @@ class Handler(SimpleHTTPRequestHandler):
                     public_server = body.get("public_server")
                 else:
                     server_config = body
-                    instance_id = None
+                    instance_id = get_instance_for_user(self.current_user())["id"]
                     restart_if_running = False
                     public_server = None
+                if is_bellwright(get_instance(instance_id)) and not is_admin(self.current_user()):
+                    current = load_json(instance_config_path(instance_id), {})
+                    if server_config.get("villagePactAdminSteamId", "") != current.get("villagePactAdminSteamId", ""):
+                        raise PermissionError("Only manager administrators can assign a Village Pact host admin.")
                 result = save_server_config(server_config, instance_id=instance_id, restart_if_running=restart_if_running, public_server=public_server)
                 return self.send_json({"ok": True, "server_config": server_config, **result})
             if route == "/api/config/manager":

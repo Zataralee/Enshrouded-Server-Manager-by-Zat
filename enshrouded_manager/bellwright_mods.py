@@ -72,14 +72,20 @@ class ModStore:
         for enabled, folder in self.entries():
             manifest = folder / "modinfo.json"
             name = folder.name
+            workshop_id = ""
             if manifest.stat().st_size <= MAX_MANIFEST:
                 try:
                     info = json.loads(manifest.read_text(encoding="utf-8-sig"))
                     if isinstance(info, dict) and isinstance(info.get("title"), str):
                         name = info["title"].strip()[:120] or name
+                    if isinstance(info, dict):
+                        workshop_id = str(info.get("steamId", ""))
                 except (OSError, ValueError):
                     pass
-            mods.append({"id": folder.name, "name": name, "enabled": enabled, "config_files": self.config_files(folder)})
+            mod = {"id": folder.name, "name": name, "enabled": enabled, "config_files": self.config_files(folder)}
+            if workshop_id == "3819265508" or folder.name == "VillagePactClient":
+                mod["host_required"] = True
+            mods.append(mod)
         return mods
 
     def config_files(self, folder):

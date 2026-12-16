@@ -85,10 +85,15 @@
           loadFile();
         };
         actions.append(configure);
-      } else {
+      } else if (!mod.host_required) {
         detail.textContent += " · No settings available yet. Some mods generate settings on first start.";
       }
       row.append(title, detail, actions);
+      if (mod.host_required) {
+        const host = document.createElement("p");
+        host.textContent = "Village Pact also requires its matching Windows Host release and Steam platform mode.";
+        row.append(host);
+      }
       list.append(row);
     }
     updateButtons();
