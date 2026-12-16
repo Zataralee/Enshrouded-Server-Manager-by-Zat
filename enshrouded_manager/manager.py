@@ -27,9 +27,17 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 
-APP_VERSION = "0.9.7.1a"
+APP_VERSION = "0.9.7.2a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.7.2a",
+        "date": "2026-12-15",
+        "changes": [
+            "Added a Bellwright Mods tab with direct Steam Workshop installation and ModKit ZIP uploads.",
+            "Added mod enable and disable controls and an editor for packaged and game-generated settings.",
+        ],
+    },
     {
         "version": "0.9.7.1a",
         "date": "2026-12-15",
@@ -327,6 +335,7 @@ from eml_support import EML, MAX_UPLOAD
 import update_runtime
 import log_downloads
 import eml_updates
+import bellwright_mods
 BUNDLED_VENDOR_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "vendor"
 DATA_DIR = APP_DIR / "data"
 MANAGER_CONFIG = DATA_DIR / "manager_config.json"
@@ -1685,6 +1694,7 @@ def bellwright_command(exe, settings):
                "-PlatformMode=Crossplay", f"-ServerName={settings['name']}", "-SaveFile=World",
                f"-Port={game_port}", f"-QueryPort={query_port}", f"-PingPort={ping_port}",
                f"-UserDir={project_dir}", f"-abslog={log_file}",
+               f"-ModsDir={project_dir / 'Content' / 'Mods'}",
                "-nullrhi", "-unattended", "-log"]
     if settings.get("password"):
         command.append(f"-ServerPassword={settings['password']}")
@@ -3073,6 +3083,21 @@ def steamcmd_update_command(exe, target_dir, app_id=APP_ID):
             "+app_update", app_id, "validate", "+quit"]
 
 
+def download_bellwright_workshop_mod(inst, link):
+    item_id = bellwright_mods.workshop_id(link)
+    root = instance_path(inst["id"])
+    log_path = safe_child(root, root / "logs" / "esm-steamcmd.log")
+    app_id = bellwright_mods.WORKSHOP_APP_ID
+    with STEAMCMD_LOCK:
+        exe = ensure_steamcmd().resolve()
+        prepare_steamcmd(exe, log_path)
+        command = [str(exe), "+login", "anonymous", "+workshop_download_item", app_id, item_id, "validate", "+quit"]
+        code, tail = steamcmd_execute(command, log_path, stage="Workshop download", timeout=600)
+        if code or not re.search(rf"\bSuccess\. Downloaded item {item_id}\b", tail):
+            raise RuntimeError("SteamCMD could not download this Workshop mod anonymously. Check that it is a public Bellwright item and see Logs > esm-steamcmd.log for details.")
+        return exe.parent / "steamapps" / "workshop" / "content" / app_id / item_id
+
+
 def steamcmd_execute(command, log_path, stage="update", timeout=None):
     log_path.parent.mkdir(parents=True, exist_ok=True)
     sources = [Path(command[0]).parent / "logs" / name for name in
@@ -4030,6 +4055,19 @@ class Handler(SimpleHTTPRequestHandler):
                     if not self.require_admin():
                         return
                     return self.send_json(eml_updater().status())
+                if route.path in {"/api/bellwright/mods", "/api/bellwright/mods/config"}:
+                    if not self.require_perm("mods"):
+                        return
+                    query = parse_qs(route.query)
+                    inst = get_instance_for_user(self.current_user(), query.get("instance_id", [None])[0])
+                    if not is_bellwright(inst):
+                        raise PermissionError("Select a Bellwright server to manage its mods.")
+                    store = bellwright_mods.ModStore(inst["path"])
+                    with supervisor(inst["id"]).lock:
+                        if route.path.endswith("/config"):
+                            content = store.config(query.get("mod_id", [""])[0], query.get("file", [""])[0])
+                            return self.send_json({"content": content})
+                        return self.send_json({"mods": store.list()})
                 if route.path in {"/api/mods", "/api/mods/config", "/api/mods/log"}:
                     if not self.require_perm("mods"):
                         return
@@ -4242,6 +4280,44 @@ class Handler(SimpleHTTPRequestHandler):
                 with STEAMCMD_LOCK:
                     ensure_steamcmd()
                 return self.send_json({"ok": True, "steamcmd": str(steamcmd_path())})
+            if route in {"/api/bellwright/mods/upload", "/api/bellwright/mods/workshop",
+                         "/api/bellwright/mods/enable", "/api/bellwright/mods/config"}:
+                upload = route.endswith("/upload")
+                if upload:
+                    self.close_connection = True
+                if not self.require_perm("mods"):
+                    return
+                if upload:
+                    body = {"instance_id": parse_qs(urlparse(self.path).query).get("instance_id", [None])[0]}
+                else:
+                    body = self.json_body(max_bytes=bellwright_mods.MAX_CONFIG * 6 + 4096)
+                inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
+                if not is_bellwright(inst):
+                    raise PermissionError("Select a Bellwright server to manage its mods.")
+                sup = supervisor(inst["id"])
+                workshop_source = None
+                if route.endswith("/workshop"):
+                    if sup.status().get("running") or not instance_exe_path(inst["id"]).is_file():
+                        raise ValueError("Install and stop the Bellwright server before changing mods.")
+                    workshop_source = download_bellwright_workshop_mod(inst, body.get("link"))
+                with sup.lock:
+                    if sup.status().get("running") or not instance_exe_path(inst["id"]).is_file():
+                        raise ValueError("Install and stop the Bellwright server before changing mods.")
+                    store = bellwright_mods.ModStore(inst["path"])
+                    if upload:
+                        store.install(self.rfile, int(self.headers.get("Content-Length", "0")))
+                    elif workshop_source is not None:
+                        with STEAMCMD_LOCK:
+                            store.install_workshop(workshop_source)
+                    elif route.endswith("/enable"):
+                        if not isinstance(body.get("enabled"), bool):
+                            raise ValueError("Select Enable or Disable for this mod.")
+                        store.set_enabled(body.get("mod_id"), body["enabled"])
+                    else:
+                        if not isinstance(body.get("content"), str):
+                            raise ValueError("Configuration text is required.")
+                        store.config(body.get("mod_id"), body.get("file", ""), body["content"])
+                    return self.send_json({"mods": store.list()})
             if route == "/api/instances/import":
                 if not self.require_perm("setup"):
                     return

@@ -59,6 +59,7 @@
         <button data-tab="setup" data-parent-section="server" data-permission="setup">Setup & Instances</button>
         <button data-tab="settings" data-parent-section="server" data-permission="settings">Server Config</button>
         <button data-tab="mods" data-parent-section="server" data-permission="mods" data-enshrouded-only>Mods (EML)</button>
+        <button class="hidden" data-tab="bellwrightMods" data-parent-section="server" data-permission="mods" data-bellwright-only>Bellwright Mods</button>
         <button data-tab="accounts" data-parent-section="server" data-permission="accounts" data-enshrouded-only>Game Server Accounts</button>
         <button data-tab="saves" data-parent-section="server" data-permission="saves">Saves & Backups</button>
         <button data-tab="webhooks" data-parent-section="server" data-permission="settings">Webhooks</button>
@@ -147,6 +148,39 @@
         <p class="form-note">Edits apply on the next patch/start. Lua syntax and compatibility are checked by EML when applying mods.</p>
       </div>
       <pre id="emlLogText" class="panel hidden" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+    </section>
+
+    <section id="bellwrightMods" class="tab hidden" data-bellwright-only data-permission="mods">
+      <div class="grid two">
+        <div class="panel">
+          <h2>Bellwright Mods</h2>
+          <p class="form-note">Stop the server before making changes. Bellwright loads enabled mods the next time it starts.</p>
+          <div id="bellwrightModList" class="list"></div>
+          <p id="bellwrightModStatus" role="status" aria-live="polite"></p>
+        </div>
+        <div class="panel">
+          <form id="bellwrightModWorkshop" class="form-grid">
+            <h2>Install from Steam Workshop</h2>
+            <label class="wide-field">Workshop item link <input name="link" type="url" placeholder="https://steamcommunity.com/sharedfiles/filedetails/?id=…" required></label>
+            <button type="submit">Install Workshop Mod</button>
+          </form>
+          <details>
+            <summary>Upload a ModKit ZIP</summary>
+            <form id="bellwrightModUpload" class="form-grid">
+              <p class="form-note">Upload a ZIP containing one mod folder with its modinfo.json and content files.</p>
+              <label class="wide-field">ModKit ZIP <input name="package" type="file" accept=".zip,application/zip" required></label>
+              <button type="submit">Upload Mod</button>
+            </form>
+          </details>
+        </div>
+      </div>
+      <form id="bellwrightModConfig" class="panel form-grid hidden">
+        <h2 id="bellwrightModConfigTitle">Mod Configuration</h2>
+        <label class="wide-field">Configuration file <select name="file"></select></label>
+        <label class="wide-field">File contents <textarea name="content" rows="16" spellcheck="false"></textarea></label>
+        <button type="submit">Save Configuration</button>
+        <button type="button" id="bellwrightModCloseConfig">Close</button>
+      </form>
     </section>
 
     <section id="setup" class="tab">
@@ -508,8 +542,9 @@
     <button id="closeUpdateProgress" type="button" hidden>Close</button>
   </dialog>
   <script src="/logs.js?v=20261106-downloads"></script>
-  <script src="/app.js?v=20261215-game-labels"></script>
+  <script src="/app.js?v=20261215-bellwright-mods"></script>
   <script src="/mods.js?v=20261215-game-labels"></script>
+  <script src="/bellwright-mods.js?v=20261215-bellwright-workshop"></script>
   <script src="/eml-updates.js?v=20261106-eml-updates"></script>
 </body>
 </html>

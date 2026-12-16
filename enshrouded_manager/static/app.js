@@ -329,8 +329,9 @@ function renderAccess() {
   document.querySelectorAll("[data-admin-only]").forEach(el => el.classList.toggle("hidden", !isAdmin()));
   document.querySelectorAll("[data-invites-only]").forEach(el => el.classList.toggle("hidden", !canManageInvites()));
   document.querySelectorAll("[data-users-only]").forEach(el => el.classList.toggle("hidden", !canViewUsers()));
-  document.querySelectorAll("[data-permission], [data-enshrouded-only]").forEach(el => {
-    const gameMismatch = el.hasAttribute("data-enshrouded-only") && !enshrouded;
+  document.querySelectorAll("[data-permission], [data-enshrouded-only], [data-bellwright-only]").forEach(el => {
+    const gameMismatch = (el.hasAttribute("data-enshrouded-only") && !enshrouded)
+      || (el.hasAttribute("data-bellwright-only") && selectedInstance().game !== "bellwright");
     const permissionMissing = el.dataset.permission && !can(el.dataset.permission);
     el.classList.toggle("hidden", gameMismatch || !!permissionMissing);
   });
@@ -1120,6 +1121,7 @@ async function refresh() {
   serverConfig = data.server_config || {};
   renderStatus();
   renderAccess();
+  window.bellwrightMods?.refresh();
   renderInstances();
   renderNewInstallDefaults();
   renderInstallJobs();

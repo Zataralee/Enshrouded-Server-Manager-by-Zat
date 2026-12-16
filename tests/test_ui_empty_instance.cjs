@@ -13,7 +13,7 @@ function fixture(selected) {
   const storage = new Map([['esm_active_instance_id', 'removed-server']]);
   const elements = new Map();
   const context = vm.createContext({
-    requests, storage,
+    requests, storage, window: {},
     document: { querySelector: selector => {
       if (!elements.has(selector)) elements.set(selector, { innerHTML: 'old data', classList: { toggle() {} } });
       return elements.get(selector);
