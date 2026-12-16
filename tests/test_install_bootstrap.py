@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import subprocess
 import tempfile
@@ -54,6 +55,48 @@ class InstallBootstrapTests(unittest.TestCase):
 
     def inline_thread(self, target, **options):
         return SimpleNamespace(start=target)
+
+    def test_bellwright_fresh_and_import_setup(self):
+        save = b"fixture world data\x00\r\n"
+        for index, mode in enumerate(("new", "import")):
+            with self.subTest(mode=mode):
+                body = {"game": "bellwright", "name": f"Bellwright {mode}", "world_mode": mode,
+                        "gamePort": 7777 + index, "queryPort": 27015 + index, "pingPort": 27265 + index}
+                if mode == "import":
+                    body["world_save"] = base64.b64encode(save).decode("ascii")
+
+                def fake_steam(command, **options):
+                    if "+app_update" not in command:
+                        return self.response(READY)(command, **options)
+                    self.assertIn("anonymous", command)
+                    self.assertEqual(command[command.index("+app_update") + 1], "4664430")
+                    exe = manager.instance_exe_path(manager.config()["selected_instance_id"])
+                    exe.parent.mkdir(parents=True)
+                    exe.touch()
+                    return self.response("Success! App '4664430' fully installed.")(command, **options)
+
+                with mock.patch.object(manager.threading, "Thread", side_effect=self.inline_thread), \
+                        mock.patch.object(manager, "ensure_steamcmd", return_value=self.exe), \
+                        mock.patch.object(manager.subprocess, "run", side_effect=fake_steam), \
+                        mock.patch.object(manager, "eml_for_instance") as eml:
+                    job = manager.get_job(manager.start_install_job(body, self.user))
+                self.assertEqual(job["status"], "complete", job.get("error"))
+                eml.assert_not_called()
+                instance_id = job["instance_id"]
+                settings = manager.load_json(manager.instance_config_path(instance_id), {})
+                command = manager.bellwright_command(manager.instance_exe_path(instance_id), settings)
+                self.assertIn("-SaveFile=World", command)
+                self.assertIn(f"-Port={7777 + index}", command)
+                target = manager.instance_save_path(instance_id) / "World_auto.sav"
+                if mode == "import":
+                    self.assertEqual(target.read_bytes(), save)
+                    backup = manager.write_bellwright_world(instance_id, b"second world")
+                    with manager.zipfile.ZipFile(backup) as archive:
+                        self.assertEqual(archive.read("savegame/World_auto.sav"), save)
+                    self.assertEqual(target.read_bytes(), b"second world")
+                else:
+                    self.assertFalse(target.exists())
+                self.assertFalse((manager.instance_path(instance_id) / ".esm-world-import.sav").exists())
 
     def test_fresh_bootstrap_exit_seven_is_relaunched_until_ready(self):
         responses = iter([(LOCALIZE + "\nUpdate complete, launching...", 7), (READY, 0)])

@@ -58,8 +58,8 @@
       <div class="sub-nav-group hidden" data-subnav="server">
         <button data-tab="setup" data-parent-section="server" data-permission="setup">Setup & Instances</button>
         <button data-tab="settings" data-parent-section="server" data-permission="settings">Server Config</button>
-        <button data-tab="mods" data-parent-section="server" data-permission="mods">Mods (EML)</button>
-        <button data-tab="accounts" data-parent-section="server" data-permission="accounts">Game Server Accounts</button>
+        <button data-tab="mods" data-parent-section="server" data-permission="mods" data-enshrouded-only>Mods (EML)</button>
+        <button data-tab="accounts" data-parent-section="server" data-permission="accounts" data-enshrouded-only>Game Server Accounts</button>
         <button data-tab="saves" data-parent-section="server" data-permission="saves">Saves & Backups</button>
         <button data-tab="webhooks" data-parent-section="server" data-permission="settings">Webhooks</button>
       </div>
@@ -152,7 +152,7 @@
     <section id="setup" class="tab">
       <div id="firstRun" class="panel hidden">
         <h2>Choose a Server Install</h2>
-        <p>No Enshrouded dedicated server instance is configured yet.</p>
+        <p>No dedicated server is configured yet.</p>
       </div>
       <div class="grid two">
         <form id="existingInstallForm" class="panel form-grid">
@@ -163,15 +163,36 @@
         </form>
         <form id="newInstallForm" class="panel form-grid">
           <h2>Install New Server</h2>
+          <label class="wide-field">Game
+            <select name="game">
+              <option value="enshrouded">Enshrouded</option>
+              <option value="bellwright">Bellwright</option>
+            </select>
+          </label>
           <label>Instance name <input name="name" placeholder="Pathfinders Public" required></label>
           <label>Directory <input name="folder_name" placeholder="Pathfinders Public"></label>
-          <label class="wide-field">Query port
+          <label id="enshroudedInstallPort" class="wide-field">Query port
             <div class="port-entry">
               <input name="queryPort" type="number" min="1" max="65535" placeholder="">
               <span>Default Port - 15637</span>
             </div>
             <small id="queryPortNote" class="field-note"></small>
           </label>
+          <label id="bellwrightWorldChoice" class="wide-field hidden">World
+            <select name="world_mode" disabled>
+              <option value="new">Start a new world</option>
+              <option value="import">Import an existing world</option>
+            </select>
+          </label>
+          <p id="bellwrightWorldHelp" class="form-note hidden" aria-live="polite"></p>
+          <label id="bellwrightWorldFiles" class="wide-field hidden">Bellwright save file
+            <input name="world_files" type="file" accept=".sav" disabled aria-describedby="bellwrightWorldHelp">
+          </label>
+          <div id="bellwrightInstallPorts" class="form-grid wide-field hidden">
+            <label>Game port <input name="gamePort" type="number" min="1" max="65535" value="7777" disabled></label>
+            <label>Query port <input name="bellwrightQueryPort" type="number" min="1" max="65535" value="27015" disabled></label>
+            <label>Ping port <input name="pingPort" type="number" min="1" max="65535" value="27265" disabled></label>
+          </div>
           <button type="submit">Download SteamCMD & Install Server</button>
         </form>
       </div>
@@ -240,6 +261,12 @@
       <div class="grid two">
         <div class="panel">
           <h2>Import Save Game</h2>
+          <form id="bellwrightImportForm" class="hidden">
+            <p class="form-note">Stop this server, then select one Bellwright .sav file. ESM-Z backs up the current world before replacing it.</p>
+            <input name="world_save" type="file" accept=".sav" required>
+            <button type="submit">Import Bellwright World</button>
+          </form>
+          <div id="enshroudedImportOptions">
           <p class="form-note">Use this after your dedicated server is installed. The manager backs up the current server save, then replaces it with the save you select.</p>
           <div class="save-help">
             <strong>Where to look on your PC</strong>
@@ -264,6 +291,7 @@
             <input name="savegame" type="file" accept=".zip" required>
             <button type="submit">Upload Save ZIP</button>
           </form>
+          </div>
           <h3>Imported Saves</h3>
           <div id="saveImportHistory" class="list"></div>
         </div>

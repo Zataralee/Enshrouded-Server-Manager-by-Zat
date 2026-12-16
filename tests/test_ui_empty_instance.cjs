@@ -15,7 +15,7 @@ function fixture(selected) {
   const context = vm.createContext({
     requests, storage,
     document: { querySelector: selector => {
-      if (!elements.has(selector)) elements.set(selector, { innerHTML: 'old data' });
+      if (!elements.has(selector)) elements.set(selector, { innerHTML: 'old data', classList: { toggle() {} } });
       return elements.get(selector);
     } },
     localStorage: {

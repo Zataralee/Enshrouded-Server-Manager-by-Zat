@@ -27,9 +27,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 
-APP_VERSION = "0.9.6.7a"
+APP_VERSION = "0.9.7.0a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.7.0a",
+        "date": "2026-12-15",
+        "changes": ["Added Bellwright dedicated server setup, world import, and configuration to ESM-Z."],
+    },
     {
         "version": "0.9.6.7a",
         "date": "2026-11-08",
@@ -323,6 +328,8 @@ BACKUP_DIR = DATA_DIR / "backups"
 IMPORT_DIR = DATA_DIR / "imports"
 MANAGER_LOG = DATA_DIR / "manager.log"
 APP_ID = "2278520"
+BELLWRIGHT_APP_ID = "4664430"
+BELLWRIGHT_SAVE_LIMIT = 64 * 1024 * 1024
 STEAMCMD_URL = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip"
 DEFAULT_QUERY_PORT = 15637
 GITHUB_REPO = "Zataralee/Enshrouded-Server-Manager-by-Zat"
@@ -831,15 +838,17 @@ class ServerSupervisor:
                 return
             exe = instance_exe_path(self.instance_id)
             server_dir = instance_path(self.instance_id)
+            inst = get_instance(self.instance_id)
+            bellwright = is_bellwright(inst)
             if not exe.exists():
-                raise FileNotFoundError(f"Enshrouded server is not installed at {server_dir}")
-            if not instance_config_path(self.instance_id).exists():
-                inst = get_instance(self.instance_id)
+                raise FileNotFoundError(f"Dedicated server is not installed at {server_dir}")
+            if not bellwright and not instance_config_path(self.instance_id).exists():
                 save_json(instance_config_path(self.instance_id), default_server_config(inst["name"], DEFAULT_QUERY_PORT))
                 write_log(f"Created initial enshrouded_server.json for {inst['name']}")
             validate_instance_can_start(self.instance_id)
             try:
-                eml_for_instance(self.instance_id).apply()
+                if not bellwright:
+                    eml_for_instance(self.instance_id).apply()
             except Exception:
                 self.activity = "idle"
                 self.intentional_stop = True
@@ -850,8 +859,10 @@ class ServerSupervisor:
                 creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
                 if hasattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB"):
                     creationflags |= subprocess.CREATE_BREAKAWAY_FROM_JOB
+            command = (bellwright_command(exe, load_json(instance_config_path(self.instance_id), {}))
+                       if bellwright else [str(exe)])
             self.process = subprocess.Popen(
-                [str(exe)],
+                command,
                 cwd=str(server_dir),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -889,7 +900,7 @@ class ServerSupervisor:
                         message=f"{get_instance(self.instance_id)['name']} failed to start.",
                         details={"exit_code": code, "signed_exit_code": signed},
                     )
-                    raise RuntimeError(f"Enshrouded server exited immediately with code {code} ({signed}).{hint}")
+                    raise RuntimeError(f"Dedicated server exited immediately with code {code} ({signed}).{hint}")
 
     def stop(self):
         with self.lock:
@@ -1535,14 +1546,23 @@ def instance_path(instance_id=None):
 
 
 def instance_config_path(instance_id=None):
-    return instance_path(instance_id) / "enshrouded_server.json"
+    inst = get_instance(instance_id)
+    return Path(inst["path"]) / ("bellwright_server.json" if is_bellwright(inst) else "enshrouded_server.json")
 
 
 def instance_exe_path(instance_id=None):
-    return instance_path(instance_id) / "enshrouded_server.exe"
+    inst = get_instance(instance_id)
+    return Path(inst["path"]) / ("Bellwright/Binaries/Win64/BellwrightServer-Win64-Shipping.exe" if is_bellwright(inst) else "enshrouded_server.exe")
+
+
+def is_bellwright(inst):
+    return inst.get("game") == "bellwright"
 
 
 def instance_save_path(instance_id=None):
+    if is_bellwright(get_instance(instance_id)):
+        root = instance_path(instance_id)
+        return safe_child(root, root / "Bellwright" / "Saved" / "SaveGames")
     cfg = load_json(instance_config_path(instance_id), {})
     save_dir = cfg.get("saveDirectory", "./savegame")
     return safe_child(instance_path(instance_id), instance_path(instance_id) / save_dir)
@@ -1589,10 +1609,18 @@ def udp_port_available(port):
 
 
 def validate_instance_can_start(instance_id):
+    inst = get_instance(instance_id)
     server_config = load_json(instance_config_path(instance_id), {})
-    normalize_server_config(server_config, public_server=get_instance(instance_id).get("public_server", False))
-    save_json(instance_config_path(instance_id), server_config)
-    validate_server_config(server_config)
+    if is_bellwright(inst):
+        ports = bellwright_ports(server_config)
+        used = {port for item in instances() if item["id"] != instance_id for port in instance_ports(item)}
+        for port in ports:
+            if port in used or not udp_port_available(port):
+                raise RuntimeError(f"UDP port {port} is already assigned or in use. Choose another port in Server Config.")
+    else:
+        normalize_server_config(server_config, public_server=inst.get("public_server", False))
+        save_json(instance_config_path(instance_id), server_config)
+        validate_server_config(server_config)
     port = instance_query_port(instance_id)
     other = running_instance_for_query_port(port, exclude_instance_id=instance_id)
     if other:
@@ -1615,6 +1643,41 @@ def validate_server_config(server_config):
     query_port = int(server_config.get("queryPort", DEFAULT_QUERY_PORT))
     if query_port < 1 or query_port > 65535:
         raise ValueError("queryPort must be between 1 and 65535")
+
+
+def bellwright_ports(config):
+    ports = tuple(int(config[key]) for key in ("gamePort", "queryPort", "pingPort"))
+    if len(set(ports)) != 3 or any(not 1 <= port <= 65535 for port in ports):
+        raise ValueError("Bellwright needs three different ports between 1 and 65535.")
+    return ports
+
+
+def instance_ports(inst):
+    if is_bellwright(inst):
+        settings = load_json(instance_config_path(inst["id"]), {})
+        if settings:
+            return bellwright_ports(settings)
+    return (instance_query_port(inst["id"]),)
+
+
+def bellwright_command(exe, settings):
+    game_port, query_port, ping_port = bellwright_ports(settings)
+    slots = int(settings["slotCount"])
+    if not 1 <= slots <= 45:
+        raise ValueError("Bellwright player slots must be between 1 and 45.")
+    for value in (settings["name"], settings.get("password", "")):
+        if not isinstance(value, str) or len(value) > 64 or any(c in value for c in '\\"\r\n\0'):
+            raise ValueError("Bellwright names and passwords allow up to 64 characters without quotes or backslashes.")
+    project_dir = exe.resolve().parents[2]
+    log_file = project_dir.parent / "logs" / "bellwright.log"
+    command = [str(exe), f"Karvenia_08?listen?MaxSessionPlayers={slots}",
+               "-PlatformMode=Crossplay", f"-ServerName={settings['name']}", "-SaveFile=World",
+               f"-Port={game_port}", f"-QueryPort={query_port}", f"-PingPort={ping_port}",
+               f"-UserDir={project_dir}", f"-abslog={log_file}",
+               "-nullrhi", "-unattended", "-log"]
+    if settings.get("password"):
+        command.append(f"-ServerPassword={settings['password']}")
+    return command
 
 
 def normalize_server_config(server_config, public_server=False):
@@ -1914,8 +1977,9 @@ def public_instance(inst):
         webhooks.append(public_webhook)
     item["webhooks"] = webhooks
     item.pop("webhook", None)
-    item["installed"] = (Path(inst["path"]) / "enshrouded_server.exe").exists()
-    item["config_exists"] = (Path(inst["path"]) / "enshrouded_server.json").exists()
+    item["game"] = inst.get("game", "enshrouded")
+    item["installed"] = instance_exe_path(inst["id"]).exists()
+    item["config_exists"] = instance_config_path(inst["id"]).exists()
     item["query_port"] = instance_query_port(inst["id"])
     return item
 
@@ -1961,7 +2025,7 @@ def clamp_backup_interval(minutes):
     return value
 
 
-def add_instance(name, path, select=True, owner_user_id=""):
+def add_instance(name, path, select=True, owner_user_id="", game="enshrouded"):
     server_dir = Path(path)
     if not server_dir.exists():
         server_dir.mkdir(parents=True, exist_ok=True)
@@ -1979,6 +2043,7 @@ def add_instance(name, path, select=True, owner_user_id=""):
         inst = default_instance(name, server_dir)
         inst["id"] = instance_id
         inst["owner_user_id"] = owner_user_id
+        inst["game"] = game
         cfg.setdefault("instances", []).append(inst)
         if select:
             cfg["selected_instance_id"] = inst["id"]
@@ -2514,6 +2579,14 @@ def install_instance(name, install_dir=None, query_port=None, status=None, owner
     update_instance_metadata(inst["id"], installation_status="installing", installation_query_port=query_port or DEFAULT_QUERY_PORT)
     try:
         run_update(inst["id"], status=status)
+        if is_bellwright(inst):
+            if not instance_exe_path(inst["id"]).is_file():
+                raise FileNotFoundError("SteamCMD finished but the Bellwright server executable is missing.")
+            staged = safe_child(target, target / ".esm-world-import.sav")
+            if staged.is_file():
+                write_bellwright_world(inst["id"], staged.read_bytes())
+                staged.unlink()
+            return update_instance_metadata(inst["id"], installation_status="ready")
         cfg_path = instance_config_path(inst["id"])
         if not cfg_path.exists():
             if status:
@@ -2541,8 +2614,11 @@ def save_server_config(server_config, instance_id=None, restart_if_running=False
     inst = get_instance(instance_id)
     if public_server is not None:
         inst = update_instance(inst["id"], {"public_server": bool(public_server)})
-    server_config = normalize_server_config(server_config, public_server=inst.get("public_server", False))
-    validate_server_config(server_config)
+    if is_bellwright(inst):
+        bellwright_command(instance_exe_path(inst["id"]), server_config)
+    else:
+        server_config = normalize_server_config(server_config, public_server=inst.get("public_server", False))
+        validate_server_config(server_config)
     sup = supervisor(inst["id"])
     was_running = sup.status().get("running", False)
     if was_running and not restart_if_running:
@@ -2551,7 +2627,7 @@ def save_server_config(server_config, instance_id=None, restart_if_running=False
         write_log(f"Restarting {inst['name']} to apply config changes")
         sup.stop()
     save_json(instance_config_path(inst["id"]), server_config)
-    write_log(f"Enshrouded server JSON config updated for {inst['name']}")
+    write_log(f"Server config updated for {inst['name']}")
     if was_running:
         sup.start(update_first=False)
         return {"restarted": True}
@@ -2979,11 +3055,11 @@ class SteamCMDUpdateError(subprocess.CalledProcessError):
         return f"{result}{detail} See Logs > esm-steamcmd.log for details."
 
 
-def steamcmd_update_command(exe, target_dir):
+def steamcmd_update_command(exe, target_dir, app_id=APP_ID):
     # A fresh anonymous session can reach app_update before this app's metadata is loaded.
     return [str(exe), "+force_install_dir", str(target_dir), "+login", "anonymous",
-            "+app_info_update", "1", "+app_info_print", APP_ID,
-            "+app_update", APP_ID, "validate", "+quit"]
+            "+app_info_update", "1", "+app_info_print", app_id,
+            "+app_update", app_id, "validate", "+quit"]
 
 
 def steamcmd_execute(command, log_path, stage="update", timeout=None):
@@ -3046,21 +3122,29 @@ def prepare_steamcmd(exe, log_path, status=None):
 
 def steamcmd_update_attempt(command, log_path):
     code, tail = steamcmd_execute(command, log_path)
-    success = re.search(rf"Success!\s+App\s+'{APP_ID}'\s+(?:fully installed|already up to date)", tail, re.IGNORECASE)
+    app_id = steamcmd_target_app(command)
+    success = re.search(rf"Success!\s+App\s+'{re.escape(app_id)}'\s+(?:fully installed|already up to date)", tail, re.IGNORECASE)
     if code or not success:
         raise SteamCMDUpdateError(code, command, output=tail)
+
+
+def steamcmd_target_app(command):
+    if "+app_update" in command:
+        return command[command.index("+app_update") + 1]
+    return APP_ID
 
 
 def steamcmd_update_after_bootstrap(command, log_path, status=None):
     try:
         steamcmd_update_attempt(command, log_path)
     except SteamCMDUpdateError as exc:
+        app_id = steamcmd_target_app(command)
         missing_config = re.search(
-            rf"Failed to install app\s+'{APP_ID}'\s+\(Missing configuration\)",
+            rf"Failed to install app\s+'{re.escape(app_id)}'\s+\(Missing configuration\)",
             exc.output or "", re.IGNORECASE)
         if exc.returncode != 7 and not missing_config:
             raise
-        message = ("SteamCMD could not load Enshrouded's app metadata; refreshing it and retrying the install once"
+        message = ("SteamCMD could not load the selected game's app metadata; refreshing it and retrying the install once"
                    if missing_config else
                    "SteamCMD exited during its self-update; reinitializing it and retrying the game install once")
         write_log(message)
@@ -3073,9 +3157,10 @@ def steamcmd_update_after_bootstrap(command, log_path, status=None):
 
 def reset_instance_steam_manifests(instance_id):
     target = instance_path(instance_id).resolve()
+    game_app_id = BELLWRIGHT_APP_ID if is_bellwright(get_instance(instance_id)) else APP_ID
     steamapps = safe_child(target, target / "steamapps")
     manifests = [safe_child(target, steamapps / f"appmanifest_{app_id}.acf")
-                 for app_id in (APP_ID, "228980")]
+                 for app_id in (game_app_id, "228980")]
     backup = safe_child(target, steamapps / "esm-manifest-backups" /
                         f"{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}")
     moved = []
@@ -3136,25 +3221,28 @@ def eml_update_loop():
 
 def run_update(instance_id=None, status=None):
     inst = get_instance(instance_id)
+    bellwright = is_bellwright(inst)
+    app_id = BELLWRIGHT_APP_ID if bellwright else APP_ID
     if status:
         status("Waiting for SteamCMD; other server installs or updates may be running")
     with supervisor(inst["id"]).lock, STEAMCMD_LOCK:
         if supervisor(inst["id"]).status().get("running"):
             raise RuntimeError("Stop this server before running its SteamCMD update check.")
         try:
-            eml_for_instance(inst["id"]).prepare_update()
+            if not bellwright:
+                eml_for_instance(inst["id"]).prepare_update()
             exe = ensure_steamcmd(status=status)
             target_dir = instance_path(inst["id"])
             log_path = safe_child(target_dir, target_dir / "logs" / "esm-steamcmd.log")
             prepare_steamcmd(exe, log_path, status=status)
-            command = steamcmd_update_command(exe, target_dir)
-            write_log(f"Running SteamCMD app_update {APP_ID} validate for {inst['name']}; output: {log_path}")
+            command = steamcmd_update_command(exe, target_dir, app_id)
+            write_log(f"Running SteamCMD app_update {app_id} validate for {inst['name']}; output: {log_path}")
             if status:
-                status("Installing/updating Enshrouded Dedicated Server; progress is in Logs > esm-steamcmd.log")
+                status("Installing/updating dedicated server; progress is in Logs > esm-steamcmd.log")
             try:
                 steamcmd_update_after_bootstrap(command, log_path, status=status)
             except SteamCMDUpdateError as exc:
-                stuck_state = re.search(rf"App\s+'{APP_ID}'\s+state is\s+0x6\s+after update job", exc.output or "", re.IGNORECASE)
+                stuck_state = re.search(rf"App\s+'{app_id}'\s+state is\s+0x6\s+after update job", exc.output or "", re.IGNORECASE)
                 if not stuck_state:
                     raise
                 if supervisor(inst["id"]).status().get("running"):
@@ -3176,7 +3264,8 @@ def run_update(instance_id=None, status=None):
             notify_webhook_event("server.update.failed", inst["id"],
                                  message=f"Update check failed for {inst['name']}.", details={"error": str(exc)})
             raise
-        eml_for_instance(inst["id"]).finish_update()
+        if not bellwright:
+            eml_for_instance(inst["id"]).finish_update()
         write_log(f"SteamCMD update check completed for {inst['name']}")
         update_instance_metadata(inst["id"], last_updated_at=now_iso(), last_update_warning="")
         notify_webhook_event("server.updated", inst["id"], message=f"Update check completed for {inst['name']}.")
@@ -3219,7 +3308,39 @@ def generate_initial_server_config(instance_id, status=None, timeout_seconds=180
     raise TimeoutError("Timed out waiting for enshrouded_server.json to be created")
 
 
+def read_bellwright_upload(body):
+    encoded = body.get("world_save", "")
+    if (not isinstance(encoded, str) or not encoded
+            or len(encoded) > ((BELLWRIGHT_SAVE_LIMIT + 2) // 3) * 4):
+        raise ValueError("Select a Bellwright save file up to 64 MiB.")
+    data = base64.b64decode(encoded, validate=True)
+    if not data or len(data) > BELLWRIGHT_SAVE_LIMIT:
+        raise ValueError("Select a Bellwright save file up to 64 MiB.")
+    return data
+
+
+def write_bellwright_world(instance_id, data):
+    directory = instance_save_path(instance_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    destination = safe_child(directory, directory / "World_auto.sav")
+    temporary = safe_child(directory, directory / f".import-{secrets.token_hex(8)}.tmp")
+    backup = create_backup(instance_id=instance_id) if any(directory.glob("*.sav")) else None
+    try:
+        temporary.write_bytes(data)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return backup
+
+
 def start_install_job(body, user, retry_instance_id=None):
+    game = body.get("game", "enshrouded")
+    if game not in {"enshrouded", "bellwright"}:
+        raise ValueError("Installation is unavailable for the selected game.")
+    mode = body.get("world_mode", "new")
+    if game == "bellwright" and mode not in {"new", "import"}:
+        raise ValueError("Choose whether to start a new world or import a save.")
+    upload = read_bellwright_upload(body) if game == "bellwright" and mode == "import" else None
     if retry_instance_id:
         candidate = get_instance_for_user(user, retry_instance_id)
         if candidate["id"] != retry_instance_id:
@@ -3241,17 +3362,30 @@ def start_install_job(body, user, retry_instance_id=None):
         else:
             check_server_creation_allowed(user)
             inst = None
-            query_port = int(body.get("queryPort") or DEFAULT_QUERY_PORT)
+            query_port = int(body.get("queryPort") or (27015 if game == "bellwright" else DEFAULT_QUERY_PORT))
         if query_port < 1 or query_port > 65535:
             raise ValueError("Query port must be between 1 and 65535")
-        if any(instance_query_port(item["id"]) == query_port for item in instances() if not inst or item["id"] != inst["id"]):
+        if any(query_port in instance_ports(item) for item in instances() if not inst or item["id"] != inst["id"]):
             raise ValueError("Port in use. Select a new port")
         if inst is None:
-            name = body.get("name") or body.get("folder_name") or "Enshrouded Server"
+            name = body.get("name") or body.get("folder_name") or ("Bellwright Server" if game == "bellwright" else "Enshrouded Server")
             target = Path(body["path"]) if body.get("path") else managed_install_path(body.get("folder_name") or name)
             if any(Path(item["path"]).resolve() == target.resolve() for item in instances()):
                 raise ValueError("This directory is already registered. Use Retry Install for that instance.")
-            inst = add_instance(name, target, select=True, owner_user_id=user.get("id", ""))
+            if game == "bellwright":
+                if target.exists() and any(target.iterdir()):
+                    raise ValueError("Choose an empty install directory for Bellwright.")
+                settings = {"name": name, "queryPort": query_port, "gamePort": int(body.get("gamePort") or 7777),
+                            "pingPort": int(body.get("pingPort") or 27265), "slotCount": 8, "password": ""}
+                bellwright_command(target / "Bellwright/Binaries/Win64/BellwrightServer-Win64-Shipping.exe", settings)
+                used = {port for item in instances() for port in instance_ports(item)}
+                if used.intersection(bellwright_ports(settings)):
+                    raise ValueError("One of the Bellwright ports is already assigned. Choose different ports.")
+                target.mkdir(parents=True, exist_ok=True)
+                save_json(target / "bellwright_server.json", settings)
+                if upload is not None:
+                    (target / ".esm-world-import.sav").write_bytes(upload)
+            inst = add_instance(name, target, select=True, owner_user_id=user.get("id", ""), game=game)
         update_instance_metadata(inst["id"], installation_status="installing", installation_query_port=query_port)
         job_id = new_job(
             "install_instance",
@@ -3327,7 +3461,7 @@ def create_backup(push_ftp=False, instance_id=None):
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
         config_path = instance_config_path(inst["id"])
         if config_path.exists():
-            zf.write(config_path, "enshrouded_server.json")
+            zf.write(config_path, config_path.name)
         save_dir = instance_save_path(inst["id"])
         if save_dir.exists():
             for path in save_dir.rglob("*"):
@@ -3820,8 +3954,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return session_user(value)
         return None
 
-    def json_body(self):
+    def json_body(self, max_bytes=None):
         length = int(self.headers.get("Content-Length", "0"))
+        if length < 0 or (max_bytes is not None and length > max_bytes):
+            self.close_connection = True
+            raise ValueError("Request is too large.")
         raw = self.rfile.read(length) if length else b"{}"
         return json.loads(raw.decode("utf-8") or "{}")
 
@@ -4104,7 +4241,7 @@ class Handler(SimpleHTTPRequestHandler):
             if route == "/api/instances/install":
                 if not self.require_perm("setup"):
                     return
-                body = self.json_body()
+                body = self.json_body(max_bytes=((BELLWRIGHT_SAVE_LIMIT + 2) // 3) * 4 + 8192)
                 job_id = start_install_job(body, self.current_user())
                 return self.send_json({"ok": True, "job_id": job_id})
             if route == "/api/instances/retry-install":
@@ -4295,11 +4432,28 @@ class Handler(SimpleHTTPRequestHandler):
                 inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
                 archive = create_backup(push_ftp=bool(body.get("ftp", False)), instance_id=inst["id"])
                 return self.send_json({"ok": True, "backup": archive.name})
+            if route == "/api/savegame/import-bellwright":
+                if not self.require_perm("saves"):
+                    return
+                body = self.json_body(max_bytes=((BELLWRIGHT_SAVE_LIMIT + 2) // 3) * 4 + 8192)
+                inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
+                if not is_bellwright(inst):
+                    raise ValueError("Select a Bellwright server to import this save.")
+                data = read_bellwright_upload(body)
+                sup = supervisor(inst["id"])
+                with sup.lock:
+                    if sup.status().get("running") or inst.get("installation_status") != "ready":
+                        raise ValueError("Install and stop the Bellwright server before importing a world.")
+                    backup = write_bellwright_world(inst["id"], data)
+                    record = record_save_import(inst["id"], "Bellwright save", "", backup.name if backup else "")
+                return self.send_json({"ok": True, "import": record})
             if route == "/api/savegame/import":
                 if not self.require_perm("saves"):
                     return
                 qs = parse_qs(urlparse(self.path).query)
                 inst = get_instance_for_user(self.current_user(), qs.get("instance_id", [None])[0])
+                if is_bellwright(inst):
+                    raise ValueError("Use the Bellwright world importer for this server.")
                 item = parse_uploaded_file(self.headers, self.rfile)
                 previous = import_savegame(item, inst["id"])
                 return self.send_json({"ok": True, "previous_backup": previous})
@@ -4308,6 +4462,8 @@ class Handler(SimpleHTTPRequestHandler):
                     return
                 body = self.json_body()
                 inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
+                if is_bellwright(inst):
+                    raise ValueError("Use the Bellwright world importer for this server.")
                 record = import_discovered_savegame(body.get("save_id", ""), inst["id"])
                 return self.send_json({"ok": True, "import": record})
             if route == "/api/savegame/import-folder":
@@ -4315,6 +4471,8 @@ class Handler(SimpleHTTPRequestHandler):
                     return
                 qs = parse_qs(urlparse(self.path).query)
                 inst = get_instance_for_user(self.current_user(), qs.get("instance_id", [None])[0])
+                if is_bellwright(inst):
+                    raise ValueError("Use the Bellwright world importer for this server.")
                 record = import_uploaded_save_folder(self.headers, self.rfile, inst["id"])
                 return self.send_json({"ok": True, "import": record})
             return self.send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)

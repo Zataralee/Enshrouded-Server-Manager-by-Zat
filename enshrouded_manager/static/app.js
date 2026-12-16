@@ -315,7 +315,10 @@ function renderAccess() {
   document.querySelectorAll("[data-admin-only]").forEach(el => el.classList.toggle("hidden", !isAdmin()));
   document.querySelectorAll("[data-invites-only]").forEach(el => el.classList.toggle("hidden", !canManageInvites()));
   document.querySelectorAll("[data-users-only]").forEach(el => el.classList.toggle("hidden", !canViewUsers()));
-  document.querySelectorAll("[data-permission]").forEach(el => el.classList.toggle("hidden", !can(el.dataset.permission)));
+  document.querySelectorAll("[data-permission]").forEach(el => {
+    const gameMismatch = el.hasAttribute("data-enshrouded-only") && selectedInstance().game === "bellwright";
+    el.classList.toggle("hidden", gameMismatch || !can(el.dataset.permission));
+  });
   document.querySelector("#managerForm").classList.toggle("hidden", !isAdmin());
   document.querySelector("#newUserForm")?.classList.toggle("hidden", !isAdmin());
   const visibleActive = document.querySelector("nav button.active:not(.hidden), #subNav button.active:not(.hidden)");
@@ -329,6 +332,19 @@ function renderAccess() {
 function renderServerForm() {
   if (serverConfigDirty) return;
   const c = serverConfig;
+  if (selectedInstance().game === "bellwright") {
+    document.querySelector("#serverForm").innerHTML = `
+      <h2>Bellwright Server Config</h2>
+      ${field("Server name", "name", c.name)}
+      ${field("Join password", "password", c.password, "password")}
+      ${field("Player slots", "slotCount", c.slotCount, "number")}
+      ${field("Game port", "gamePort", c.gamePort, "number")}
+      ${field("Query port", "queryPort", c.queryPort, "number")}
+      ${field("Ping port", "pingPort", c.pingPort, "number")}
+      <button type="submit">Save Server Config</button>`;
+    document.querySelector("#rawConfig").value = JSON.stringify(c, null, "\t");
+    return;
+  }
   document.querySelector("#serverForm").innerHTML = `
     <h2>Basic Server Config</h2>
     ${field("Server name", "name", c.name)}
@@ -436,10 +452,35 @@ function updateInstallPortState() {
   const input = form.queryPort;
   const note = document.querySelector("#queryPortNote");
   const value = Number(input.value);
-  const inUse = !!input.value && usedQueryPorts().has(value);
+  const inUse = !input.disabled && !!input.value && usedQueryPorts().has(value);
   input.classList.toggle("field-error", inUse);
   note.textContent = inUse ? "Port in use. Select a new port" : "";
   return !inUse;
+}
+
+function renderInstallGame(form, installBusy = false) {
+  const bellwright = form.elements.game.value === "bellwright";
+  const worldMode = form.elements.world_mode;
+  const importing = bellwright && worldMode.value === "import";
+  const worldFiles = form.elements.world_files;
+  form.queryPort.disabled = bellwright;
+  worldMode.disabled = !bellwright;
+  worldFiles.disabled = !importing;
+  worldFiles.required = importing;
+  if (!importing) worldFiles.value = "";
+  document.querySelector("#enshroudedInstallPort").classList.toggle("hidden", bellwright);
+  document.querySelector("#bellwrightWorldChoice").classList.toggle("hidden", !bellwright);
+  document.querySelector("#bellwrightWorldFiles").classList.toggle("hidden", !importing);
+  const worldHelp = document.querySelector("#bellwrightWorldHelp");
+  worldHelp.classList.toggle("hidden", !bellwright);
+  worldHelp.textContent = importing
+    ? "Select the .sav file you want to load from the PC that hosted the world."
+    : "The server creates your world on its first start.";
+  const ports = document.querySelector("#bellwrightInstallPorts");
+  ports.classList.toggle("hidden", !bellwright);
+  ports.querySelectorAll("input").forEach(input => { input.disabled = !bellwright; });
+  form.querySelector("button[type=submit]").disabled = installBusy;
+  updateInstallPortState();
 }
 
 function renderNewInstallDefaults() {
@@ -456,12 +497,12 @@ function renderInstallJobs() {
   const jobs = state.install_jobs || [];
   const panel = document.querySelector("#installStatus");
   const list = document.querySelector("#installJobList");
-  const button = document.querySelector("#newInstallForm button[type=submit]");
+  const form = document.querySelector("#newInstallForm");
   const running = jobs.filter(job => job.status === "running");
+  renderInstallGame(form, !!installPoll || running.length > 0);
   const recent = jobs.slice(0, 20);
   if (!recent.length) {
     panel.classList.add("hidden");
-    if (!installPoll) button.disabled = false;
     return;
   }
   const primary = running[0] || recent[0];
@@ -486,7 +527,6 @@ function renderInstallJobs() {
       </div>
     </div>
   `).join("");
-  button.disabled = running.length > 0;
 }
 
 function renderLogs() {
@@ -1080,6 +1120,9 @@ async function refresh() {
   renderUpdateLog();
   renderBackups().catch(() => {});
   renderDiscoveredSaves();
+  const bellwright = selectedInstance().game === "bellwright";
+  document.querySelector("#bellwrightImportForm").classList.toggle("hidden", !bellwright);
+  document.querySelector("#enshroudedImportOptions").classList.toggle("hidden", bellwright);
   renderSaveImports().catch(() => {});
 }
 
@@ -1517,7 +1560,8 @@ document.querySelector("#serverForm").addEventListener("submit", async event => 
     serverConfig[key] = typeof old === "number" ? Number(value) : value;
   }
   for (const key of ["enableVoiceChat", "enableTextChat"]) {
-    serverConfig[key] = event.target.querySelector(`[name=${key}]`).checked;
+    const input = event.target.querySelector(`[name=${key}]`);
+    if (input) serverConfig[key] = input.checked;
   }
   await saveServerConfig();
 });
@@ -1819,6 +1863,35 @@ document.querySelector("#existingInstallForm").addEventListener("submit", async 
   refresh();
 });
 
+function encodeBellwrightSave(file) {
+  if (!file || !/\.sav$/i.test(file.name) || !file.size || file.size > 64 * 1024 * 1024) {
+    return Promise.reject(new Error("Select a .sav file up to 64 MiB."));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(",", 2)[1]);
+    reader.onerror = () => reject(new Error("Could not read this save file."));
+    reader.readAsDataURL(file);
+  });
+}
+
+document.querySelector("#bellwrightImportForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const instanceId = selectedInstanceId();
+  if (!confirm("Replace this Bellwright world? ESM-Z backs up the current world first.")) return;
+  try {
+    const worldSave = await encodeBellwrightSave(event.target.elements.world_save.files[0]);
+    await api("/api/savegame/import-bellwright", {
+      method: "POST", body: JSON.stringify({ instance_id: instanceId, world_save: worldSave }),
+    });
+    event.target.reset();
+    toast("Bellwright world imported");
+    refresh();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
 document.querySelector("#newInstallForm").addEventListener("submit", async event => {
   event.preventDefault();
   if (!updateInstallPortState()) {
@@ -1828,7 +1901,8 @@ document.querySelector("#newInstallForm").addEventListener("submit", async event
   const payload = Object.fromEntries(new FormData(event.target).entries());
   if (payload.folder_name && !payload.name) payload.name = payload.folder_name;
   if (payload.folder_name) payload.path = "";
-  payload.queryPort = Number(payload.queryPort || 15637);
+  payload.queryPort = Number(payload.game === "bellwright" ? payload.bellwrightQueryPort || 27015 : payload.queryPort || 15637);
+  delete payload.world_files;
   const button = event.target.querySelector("button[type=submit]");
   button.disabled = true;
   const statusPanel = document.querySelector("#installStatus");
@@ -1836,6 +1910,9 @@ document.querySelector("#newInstallForm").addEventListener("submit", async event
   document.querySelector("#installStatusText").textContent = "Starting install";
   document.querySelector("#installStatusDetail").textContent = "Preparing the install job.";
   try {
+    if (payload.game === "bellwright" && payload.world_mode === "import") {
+      payload.world_save = await encodeBellwrightSave(event.target.elements.world_files.files[0]);
+    }
     const started = await api("/api/instances/install", { method: "POST", body: JSON.stringify(payload) });
     newInstallDirty = false;
     newInstallDirectoryDirty = false;
@@ -1862,6 +1939,10 @@ document.querySelector("#newInstallForm").addEventListener("input", event => {
 });
 
 document.querySelector("#newInstallForm").addEventListener("change", event => {
+  if (["game", "world_mode"].includes(event.target.name)) {
+    const installBusy = !!installPoll || (state.install_jobs || []).some(job => job.status === "running");
+    renderInstallGame(event.currentTarget, installBusy);
+  }
   if (event.target.name === "folder_name") {
     newInstallDirectoryDirty = true;
   }
@@ -1892,6 +1973,7 @@ async function pollInstallJob(jobId, button) {
       if (job.status === "failed") {
         clearInterval(installPoll);
         installPoll = null;
+        renderInstallJobs();
       }
     } catch (err) {
       clearInterval(installPoll);
@@ -1902,8 +1984,8 @@ async function pollInstallJob(jobId, button) {
       document.querySelector("#installStatusDetail").textContent = err.message;
     }
   };
-  await tick();
   installPoll = setInterval(tick, 1500);
+  await tick();
 }
 
 document.querySelector("#instanceSelect").addEventListener("change", async event => {
