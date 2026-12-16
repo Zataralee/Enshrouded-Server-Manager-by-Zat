@@ -27,9 +27,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 
-APP_VERSION = "0.9.7.3a"
+APP_VERSION = "0.9.7.4a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.7.4a",
+        "date": "2026-12-16",
+        "changes": ["Enabled public server-browser registration when starting Bellwright in Steam-only mode."],
+    },
     {
         "version": "0.9.7.3a",
         "date": "2026-12-16",
@@ -1723,6 +1728,10 @@ def bellwright_command(exe, settings):
                f"-UserDir={project_dir}", f"-abslog={log_file}",
                f"-ModsDir={project_dir / 'Content' / 'Mods'}",
                "-nullrhi", "-unattended", "-log"]
+    if platform == "Steam":
+        # Bellwright otherwise starts a LAN-only Steam session.
+        command.extend(["-SteamServer=1", "-SteamGSGameDir=Bellwright",
+                        "-SteamGSProductName=Bellwright", "-SteamGSGameDesc=Bellwright"])
     if settings.get("password"):
         command.append(f"-ServerPassword={settings['password']}")
     return command

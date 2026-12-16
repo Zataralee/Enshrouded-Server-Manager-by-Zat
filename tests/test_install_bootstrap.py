@@ -87,8 +87,12 @@ class InstallBootstrapTests(unittest.TestCase):
                 command = manager.bellwright_command(manager.instance_exe_path(instance_id), settings)
                 self.assertIn("-SaveFile=World", command)
                 self.assertIn("-PlatformMode=Crossplay", command)
+                self.assertNotIn("-SteamServer=1", command)
                 steam = {**settings, "platformMode": "Steam", "villagePactAdminSteamId": "76561198000000000"}
-                self.assertIn("-PlatformMode=Steam", manager.bellwright_command(manager.instance_exe_path(instance_id), steam))
+                steam_command = manager.bellwright_command(manager.instance_exe_path(instance_id), steam)
+                for flag in ("-PlatformMode=Steam", "-SteamServer=1", "-SteamGSGameDir=Bellwright",
+                             "-SteamGSProductName=Bellwright", "-SteamGSGameDesc=Bellwright"):
+                    self.assertIn(flag, steam_command)
                 with self.assertRaisesRegex(ValueError, "requires Steam"):
                     manager.bellwright_command(manager.instance_exe_path(instance_id), {**steam, "platformMode": "Crossplay"})
                 self.assertIn(f"-Port={7777 + index}", command)
