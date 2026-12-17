@@ -191,7 +191,13 @@
         <div class="panel">
           <h2>Bellwright Files</h2>
           <p id="bellwrightFilesPath"></p>
-          <div class="actions"><button id="bellwrightFilesUp" type="button">Up one folder</button><button id="bellwrightFilesReload" type="button">Refresh</button></div>
+          <div class="actions">
+            <button id="bellwrightFilesUp" type="button">Up one folder</button>
+            <button id="bellwrightFilesReload" type="button">Refresh</button>
+            <button id="bellwrightFilesUpload" type="button">Upload file</button>
+            <input id="bellwrightFilesPicker" type="file" hidden>
+          </div>
+          <small>Stop the server to upload world saves (64 MiB max) or supported configs (1 MiB max).</small>
           <div id="bellwrightFilesList" class="list"></div>
           <p id="bellwrightFilesStatus" role="status" aria-live="polite"></p>
         </div>
@@ -567,7 +573,7 @@
   <script src="/app.js?v=20261216-bellwright-file-permissions"></script>
   <script src="/mods.js?v=20261215-game-labels"></script>
   <script src="/bellwright-mods.js?v=20261216-village-pact"></script>
-  <script src="/bellwright-files.js?v=20261216-bellwright-files"></script>
+  <script src="/bellwright-files.js?v=20261217-file-transfers"></script>
   <script src="/eml-updates.js?v=20261106-eml-updates"></script>
 </body>
 </html>

@@ -24,12 +24,20 @@ import re
 from http import HTTPStatus
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlparse
 
 
-APP_VERSION = "0.9.7.6a"
+APP_VERSION = "0.9.7.7a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.7.7a",
+        "date": "2026-12-17",
+        "changes": [
+            "Added direct binary and text downloads to Bellwright Files.",
+            "Added uploads for world saves and supported configurations while the Bellwright server is stopped.",
+        ],
+    },
     {
         "version": "0.9.7.6a",
         "date": "2026-12-16",
@@ -4143,9 +4151,11 @@ class Handler(SimpleHTTPRequestHandler):
         return False
 
     def download_log(self, catalog, log_id):
+        return self.download_file(*catalog.open(log_id))
+
+    def download_file(self, source, size, name):
         # Open and authorize before sending headers. A browser handles the file
         # transfer directly: no JSON, base64 or full-file buffering in either UI.
-        source, size, name = catalog.open(log_id)
         with source:
             fallback = re.sub(r"[^A-Za-z0-9._-]", "_", name) or "download.log"
             self.send_response(HTTPStatus.OK)
@@ -4153,6 +4163,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Content-Disposition", f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(name, safe='')}")
             self.send_header("Content-Length", str(size))
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             try:
                 log_downloads.copy_snapshot(source, self.wfile, size)
@@ -4173,11 +4184,13 @@ class Handler(SimpleHTTPRequestHandler):
                     if not self.require_admin():
                         return
                     return self.send_json(eml_updater().status())
-                if route.path == "/api/bellwright/files":
+                if route.path in {"/api/bellwright/files", "/api/bellwright/files/download"}:
                     if not self.require_perm("files"):
                         return
                     query = parse_qs(route.query)
                     inst = bellwright_files_instance(self.current_user(), query.get("instance_id", [None])[0])
+                    if route.path.endswith("/download"):
+                        return self.download_file(*bellwright_files.open_download(inst["path"], query.get("path", [""])[0]))
                     return self.send_json(bellwright_files.read(inst["path"], query.get("path", [""])[0]))
                 if route.path in {"/api/bellwright/mods", "/api/bellwright/mods/config"}:
                     if not self.require_perm("mods"):
@@ -4404,16 +4417,35 @@ class Handler(SimpleHTTPRequestHandler):
                 with STEAMCMD_LOCK:
                     ensure_steamcmd()
                 return self.send_json({"ok": True, "steamcmd": str(steamcmd_path())})
-            if route == "/api/bellwright/files":
+            if route in {"/api/bellwright/files", "/api/bellwright/files/upload"}:
+                upload = route.endswith("/upload")
+                if upload:
+                    self.close_connection = True
                 if not self.require_perm("files"):
                     return
-                body = self.json_body(max_bytes=6 * bellwright_files.TEXT_LIMIT + 4096)
+                if upload:
+                    if self.headers.get_content_type() != "application/octet-stream":
+                        return self.send_json({"error": "Expected a file upload."}, HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+                    body = dict(parse_qsl(urlparse(self.path).query, keep_blank_values=True))
+                else:
+                    body = self.json_body(max_bytes=6 * bellwright_files.TEXT_LIMIT + 4096)
                 inst = bellwright_files_instance(self.current_user(), body.get("instance_id"))
                 sup = supervisor(inst["id"])
                 with sup.lock:
                     if sup.status().get("running") or sup.activity != "idle":
-                        return self.send_json({"error": "Stop the Bellwright server before editing configurations."},
+                        return self.send_json({"error": "Stop the Bellwright server before changing files."},
                                               HTTPStatus.CONFLICT)
+                    if upload:
+                        self.connection.settimeout(30)
+                        try:
+                            bellwright_files.upload(inst["path"], body.get("directory", ""), body.get("name", ""),
+                                                    self.rfile, int(self.headers.get("Content-Length", "0")),
+                                                    replace=body.get("replace") == "1")
+                        except FileExistsError as exc:
+                            return self.send_json({"error": str(exc)}, HTTPStatus.CONFLICT)
+                        except (ValueError, OSError) as exc:
+                            return self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return self.send_json({"ok": True})
                     return self.send_json(bellwright_files.save(inst["path"], body.get("path"), body.get("revision"), body.get("text")))
             if route in {"/api/bellwright/mods/upload", "/api/bellwright/mods/workshop",
                          "/api/bellwright/mods/enable", "/api/bellwright/mods/config"}:

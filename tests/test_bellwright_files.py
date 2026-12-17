@@ -1,3 +1,4 @@
+import io
 import os
 import sys
 import tempfile
@@ -37,3 +38,23 @@ class BellwrightFileTests(unittest.TestCase):
         os.link(self.config, self.root / "linked.json")
         with self.assertRaises(ValueError):
             bellwright_files.read(self.root, "linked.json")
+
+    def test_binary_save_upload_download_and_replace(self):
+        saves = "Bellwright/Saved/SaveGames"
+        (self.root / saves).mkdir()
+        data = b"\x00\xffBellwright"
+        bellwright_files.upload(self.root, saves, "World_auto.sav", io.BytesIO(data), len(data))
+        source, size, name = bellwright_files.open_download(self.root, saves + "/World_auto.sav")
+        with source:
+            self.assertEqual(data, source.read())
+        self.assertEqual((len(data), "World_auto.sav"), (size, name))
+        with self.assertRaises(FileExistsError):
+            bellwright_files.upload(self.root, saves, name, io.BytesIO(data), len(data))
+        with self.assertRaises(ValueError):
+            bellwright_files.upload(self.root, saves, name, io.BytesIO(b"x"), 2, replace=True)
+        self.assertEqual(data, (self.root / saves / name).read_bytes())
+        bellwright_files.upload(self.root, saves, name, io.BytesIO(b"new"), 3, replace=True)
+        self.assertEqual(b"new", (self.root / saves / name).read_bytes())
+        for filename in ("../World_auto.sav", "ServerIdentity.sav", "plugin.dll", "World.sav:stream"):
+            with self.subTest(filename=filename), self.assertRaises(ValueError):
+                bellwright_files.upload(self.root, saves, filename, io.BytesIO(data), len(data))

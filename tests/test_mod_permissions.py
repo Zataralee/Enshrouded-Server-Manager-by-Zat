@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from unittest import mock
 
@@ -177,6 +178,38 @@ class ModPermissionsTests(unittest.TestCase):
         self.assertNotIn("files", manager.generate_invite_code(options, owner)["permissions"])
         granted = manager.update_manager_user(owner["id"], {"permissions": ["files"]})
         self.assertIn("files", manager.generate_invite_code(options, granted)["permissions"])
+
+    def test_bellwright_binary_file_transfer_http(self):
+        manager.update_instance_metadata(self.assigned["id"], game="bellwright")
+        folder = "Bellwright/Saved/SaveGames"
+        (Path(self.assigned["path"]) / folder).mkdir(parents=True)
+        user = manager.create_manager_user({"username": "file-transfer", "password": "test", "permissions": ["files"],
+                                            "assigned_instance_ids": [self.assigned["id"]]})
+        sup = self.start_http(user)
+        sup.activity = "idle"
+        binary = b"\x00\xffworld"
+        name = "World_auto.sav"
+        base = f"http://127.0.0.1:{self.http.server_port}/api/bellwright/files"
+        query = urllib.parse.urlencode({"instance_id": self.assigned["id"], "directory": folder, "name": name})
+        upload = urllib.request.Request(f"{base}/upload?{query}", data=binary,
+                                        headers={"Content-Type": "application/octet-stream"})
+        with urllib.request.urlopen(upload) as response:
+            self.assertEqual(200, response.status)
+        query = urllib.parse.urlencode({"instance_id": self.assigned["id"], "path": f"{folder}/{name}"})
+        with urllib.request.urlopen(f"{base}/download?{query}") as response:
+            self.assertIn('attachment; filename="World_auto.sav"', response.headers["Content-Disposition"])
+            self.assertEqual(binary, response.read())
+        sup.status.return_value = {"running": True}
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(upload)
+        self.assertEqual(409, error.exception.code)
+        error.exception.close()
+        manager.update_manager_user(user["id"], {"permissions": []})
+        for request in (upload, f"{base}/download?{query}"):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(request)
+            self.assertEqual(403, error.exception.code)
+            error.exception.close()
 
     def test_ordinary_user_grant_revoke_and_all_mod_routes_enforce_scope(self):
         user = manager.create_manager_user({"username": "ordinary", "password": "test",
