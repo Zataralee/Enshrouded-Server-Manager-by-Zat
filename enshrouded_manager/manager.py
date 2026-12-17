@@ -27,9 +27,17 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 
-APP_VERSION = "0.9.7.5a"
+APP_VERSION = "0.9.7.6a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.7.6a",
+        "date": "2026-12-16",
+        "changes": [
+            "Added the Files (Bellwright) permission to invite types and user accounts.",
+            "Allowed authorized users to browse their Bellwright server files and edit supported configurations while the server is stopped.",
+        ],
+    },
     {
         "version": "0.9.7.5a",
         "date": "2026-12-16",
@@ -389,7 +397,7 @@ KNOWN_WORLD_IDS = [
     "32d84e52",
     "33d84fe5",
 ]
-ALL_PERMISSIONS = ["setup", "control", "settings", "accounts", "mods", "logs", "saves", "backups"]
+ALL_PERMISSIONS = ["setup", "control", "settings", "accounts", "mods", "logs", "saves", "backups", "files"]
 WEBHOOK_EVENTS = {
     "server.started": "Server started",
     "server.stopped": "Server stopped",
@@ -424,7 +432,8 @@ DEFAULT_WEBHOOK_EVENTS = [
 INVITE_TYPES = {
     "basic_user": {"label": "Basic User", "role": "user", "permissions": ["logs", "saves", "backups"]},
     "server_manager": {"label": "Server Manager", "role": "user", "permissions": ["control", "settings", "accounts", "logs", "saves", "backups"]},
-    "server_owner": {"label": "Server Owner", "role": "server_owner", "permissions": ALL_PERMISSIONS},
+    "server_owner": {"label": "Server Owner", "role": "server_owner",
+                     "permissions": [permission for permission in ALL_PERMISSIONS if permission != "files"]},
 }
 
 
@@ -1521,6 +1530,23 @@ def visible_instances_for_user(user):
     return [inst for inst in instances() if inst.get("owner_user_id") == user_id or inst.get("id") in assigned]
 
 
+def bellwright_files_instance(user, instance_id):
+    inst = next((item for item in visible_instances_for_user(user) if item["id"] == instance_id), None)
+    if not inst or not is_bellwright(inst):
+        raise PermissionError("Select a Bellwright server assigned to your account.")
+    if not is_admin(user):
+        root = Path(inst["path"]).resolve()
+        cfg = config()
+        other_instances = cfg.get("instances", []) + cfg.get("removed_instances", [])
+        protected = [APP_DIR, DATA_DIR, steamcmd_path().parent]
+        protected.extend(Path(item["path"]) for item in other_instances if item["id"] != instance_id)
+        for path in protected:
+            path = path.resolve()
+            if root.is_relative_to(path) or path.is_relative_to(root):
+                raise PermissionError("Files requires a separate server folder.")
+    return inst
+
+
 def removed_instances_for_user(user):
     removed = config().get("removed_instances", [])
     if is_admin(user):
@@ -2482,7 +2508,8 @@ def generate_invite_code(body, creator):
         "description": description,
         "label": profile.get("label", INVITE_TYPES[code_type]["label"]),
         "role": profile.get("role", INVITE_TYPES[code_type]["role"]),
-        "permissions": [p for p in profile.get("permissions", []) if p in ALL_PERMISSIONS],
+        "permissions": [p for p in profile.get("permissions", [])
+                        if p in ALL_PERMISSIONS and (p != "files" or has_permission(creator, "files"))],
         "assigned_instance_ids": assigned_ids,
         "created_by_user_id": creator.get("id"),
         "created_by_username": creator.get("username"),
@@ -4147,12 +4174,10 @@ class Handler(SimpleHTTPRequestHandler):
                         return
                     return self.send_json(eml_updater().status())
                 if route.path == "/api/bellwright/files":
-                    if not self.require_admin():
+                    if not self.require_perm("files"):
                         return
                     query = parse_qs(route.query)
-                    inst = get_instance_for_user(self.current_user(), query.get("instance_id", [None])[0])
-                    if not is_bellwright(inst):
-                        raise PermissionError("Select a Bellwright server to browse its files.")
+                    inst = bellwright_files_instance(self.current_user(), query.get("instance_id", [None])[0])
                     return self.send_json(bellwright_files.read(inst["path"], query.get("path", [""])[0]))
                 if route.path in {"/api/bellwright/mods", "/api/bellwright/mods/config"}:
                     if not self.require_perm("mods"):
@@ -4380,16 +4405,15 @@ class Handler(SimpleHTTPRequestHandler):
                     ensure_steamcmd()
                 return self.send_json({"ok": True, "steamcmd": str(steamcmd_path())})
             if route == "/api/bellwright/files":
-                if not self.require_admin():
+                if not self.require_perm("files"):
                     return
                 body = self.json_body(max_bytes=6 * bellwright_files.TEXT_LIMIT + 4096)
-                inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
-                if not is_bellwright(inst):
-                    raise PermissionError("Select a Bellwright server to edit its files.")
+                inst = bellwright_files_instance(self.current_user(), body.get("instance_id"))
                 sup = supervisor(inst["id"])
                 with sup.lock:
                     if sup.status().get("running") or sup.activity != "idle":
-                        raise ValueError("Stop the Bellwright server before editing configurations.")
+                        return self.send_json({"error": "Stop the Bellwright server before editing configurations."},
+                                              HTTPStatus.CONFLICT)
                     return self.send_json(bellwright_files.save(inst["path"], body.get("path"), body.get("revision"), body.get("text")))
             if route in {"/api/bellwright/mods/upload", "/api/bellwright/mods/workshop",
                          "/api/bellwright/mods/enable", "/api/bellwright/mods/config"}:
@@ -4465,6 +4489,8 @@ class Handler(SimpleHTTPRequestHandler):
                 if not self.require_perm(needed_permission):
                     return
                 inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
+                if is_bellwright(inst) and body.get("path") and not is_admin(self.current_user()):
+                    raise PermissionError("Only an administrator can change a Bellwright server folder.")
                 inst = update_instance(inst["id"], body)
                 return self.send_json({"ok": True, "instance": public_instance(inst)})
             if route == "/api/instances/remove":

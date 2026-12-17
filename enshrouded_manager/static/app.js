@@ -24,7 +24,8 @@ let discoveredSaves = [];
 let uploadedSaveFiles = [];
 let uploadedSaveWorlds = [];
 const pendingBellwrightSaves = new Set();
-const permissions = ["setup", "control", "settings", "accounts", "mods", "logs", "saves", "backups"];
+const permissions = ["setup", "control", "settings", "accounts", "mods", "logs", "saves", "backups", "files"];
+const permissionLabel = permission => permission === "files" ? "Files (Bellwright)" : permission;
 
 function selectedInstance() {
   return state.selected_instance || {};
@@ -915,7 +916,7 @@ function renderUsers() {
   const canEditAll = isAdmin();
   document.querySelector("#userList").innerHTML = users.map(user => {
     const admin = user.role === "admin";
-    const permBoxes = permissions.map(p => `<label class="check"><input type="checkbox" data-user-permission="${p}" ${admin || (user.permissions || []).includes(p) ? "checked" : ""} ${admin ? "disabled" : ""}> ${p}</label>`).join("");
+    const permBoxes = permissions.map(p => `<label class="check"><input type="checkbox" data-user-permission="${p}" ${admin || (user.permissions || []).includes(p) ? "checked" : ""} ${admin ? "disabled" : ""}> ${permissionLabel(p)}</label>`).join("");
     const serverBoxes = allInstances.map(inst => `<label class="check"><input type="checkbox" data-user-instance="${inst.id}" ${(user.assigned_instance_ids || []).includes(inst.id) ? "checked" : ""} ${admin ? "disabled" : ""}> ${inst.name}</label>`).join("");
     if (!canEditAll) {
       const assignedNames = (user.assigned_instance_ids || []).map(id => allInstances.find(inst => inst.id === id)?.name || id).join(", ") || "No server assignment";
@@ -986,7 +987,7 @@ function renderInvites() {
   if (!inviteProfilesDirty) {
     document.querySelector("#inviteProfiles").innerHTML = Object.keys(profiles).map(type => {
       const profile = profiles[type];
-      const boxes = permissions.map(p => `<label class="check"><input type="checkbox" data-profile-permission="${p}" ${(profile.permissions || []).includes(p) ? "checked" : ""}> ${p}</label>`).join("");
+      const boxes = permissions.map(p => `<label class="check"><input type="checkbox" data-profile-permission="${p}" ${(profile.permissions || []).includes(p) ? "checked" : ""}> ${permissionLabel(p)}</label>`).join("");
       return `<div class="user-row" data-profile-type="${type}"><h3>${profile.label || inviteTypeLabel(type)}</h3><div class="perm-grid">${boxes}</div></div>`;
     }).join("");
   }
@@ -1761,8 +1762,10 @@ document.querySelector("#passwordForm").addEventListener("submit", async event =
 document.querySelector("#newUserForm").addEventListener("submit", async event => {
   event.preventDefault();
   const body = Object.fromEntries(new FormData(event.target).entries());
-  body.permissions = event.target.querySelector('[name="mods"]').checked ? ["mods"] : [];
-  delete body.mods;
+  body.permissions = ["mods", "files"].filter(permission => {
+    delete body[permission];
+    return event.target.elements[permission].checked;
+  });
   await api("/api/users/create", { method: "POST", body: JSON.stringify(body) });
   event.target.reset();
   toast("User created");

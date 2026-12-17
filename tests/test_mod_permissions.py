@@ -98,7 +98,7 @@ class ModPermissionsTests(unittest.TestCase):
         mock.patch.object(manager, "supervisor", return_value=sup).start()
         return sup
 
-    def request(self, route, method="GET", instance=None, origin=None):
+    def request(self, route, method="GET", instance=None, origin=None, body=None):
         headers = {}
         payload = None
         if method == "GET" or route.endswith("upload"):
@@ -108,7 +108,8 @@ class ModPermissionsTests(unittest.TestCase):
             payload = b"test zip" if "/upload?" in route else json.dumps({
                 "instance_id": instance or self.assigned["id"], "enabled": True,
                 "mod_id": "test", "action": "enable", "file": "config.lua", "content": "test",
-                "user_id": "admin", "permissions": ["mods"], "role": "admin"}).encode()
+                "user_id": "admin", "permissions": ["mods"], "role": "admin",
+                **(body or {})}).encode()
         if origin:
             headers["Origin"] = origin
         req = urllib.request.Request(f"http://127.0.0.1:{self.http.server_port}{route}", data=payload, headers=headers, method=method)
@@ -128,6 +129,54 @@ class ModPermissionsTests(unittest.TestCase):
         self.assertEqual(403, self.request("/api/mods", "GET"))
         self.assertEqual(403, self.request("/api/mods/loader", "POST"))
         self.adapter.assert_not_called()
+
+    def test_bellwright_files_requires_grant_and_exact_server_scope(self):
+        for instance in (self.assigned, self.foreign):
+            manager.update_instance_metadata(instance["id"], game="bellwright")
+        root = Path(self.assigned["path"])
+        root.mkdir()
+        (root / "game.json").write_text("{}", encoding="utf-8")
+        user = manager.create_manager_user({"username": "files-owner", "password": "test", "role": "server_owner",
+                                            "assigned_instance_ids": [self.assigned["id"], self.owned["id"]]})
+        sup = self.start_http(user)
+        sup.activity = "idle"
+        route = "/api/bellwright/files"
+        revision = manager.bellwright_files.read(root, "game.json")["revision"]
+        edit = {"path": "game.json", "text": '{"changed": true}', "revision": revision}
+        self.assertEqual(403, self.request(route))
+        self.assertEqual(403, self.request(route, "POST", body=edit))
+        manager.update_manager_user(user["id"], {"permissions": ["files", "settings"]})
+        self.assertEqual(200, self.request(route))
+        for target in (self.foreign["id"], self.owned["id"], "unknown"):
+            self.assertEqual(403, self.request(route, instance=target))
+            self.assertEqual(403, self.request(route, "POST", instance=target, body=edit))
+        self.assertEqual(403, self.request("/api/instances/update", "POST", body={"path": str(manager.DATA_DIR)}))
+        sup.status.return_value = {"running": True}
+        self.assertEqual(409, self.request(route, "POST", body=edit))
+        sup.status.return_value = {"running": False}
+        self.assertEqual(200, self.request(route, "POST", body=edit))
+        self.assertEqual({"changed": True}, json.loads((root / "game.json").read_text()))
+        manager.update_instance_metadata(self.assigned["id"], path=str(manager.DATA_DIR))
+        self.assertEqual(403, self.request(route))
+        manager.update_manager_user(user["id"], {"permissions": []})
+        self.assertEqual(403, self.request(route))
+
+    def test_invite_files_is_opt_in_and_requires_delegation_permission(self):
+        self.assertNotIn("files", manager.default_invite_profiles()["server_owner"]["permissions"])
+        admin = manager.primary_admin()
+        manager.update_invite_profiles({"server_owner": {"permissions": ["files"]},
+                                        "basic_user": {"permissions": ["files"]}})
+        invite = manager.generate_invite_code({"code_type": "server_owner", "never_expires": True,
+                                               "assigned_instance_ids": [self.owned["id"]]}, admin)
+        user = manager.redeem_invite_code({"code": invite["code"], "username": "invited-files-owner",
+                                           "password": "test", "steam_name": "test", "steam_email": "test@example.invalid"})
+        self.assertIn("files", user["permissions"])
+        self.assertEqual([self.owned["id"]], user["assigned_instance_ids"])
+        owner = manager.create_manager_user({"username": "owner", "password": "test", "role": "server_owner"})
+        options = {"assigned_instance_ids": [self.owned["id"]], "never_expires": True}
+        self.assertNotIn("files", manager.generate_invite_code(options, owner)["permissions"])
+        granted = manager.update_manager_user(owner["id"], {"permissions": ["files"]})
+        self.assertIn("files", manager.generate_invite_code(options, granted)["permissions"])
 
     def test_ordinary_user_grant_revoke_and_all_mod_routes_enforce_scope(self):
         user = manager.create_manager_user({"username": "ordinary", "password": "test",

@@ -60,7 +60,7 @@
         <button data-tab="settings" data-parent-section="server" data-permission="settings">Server Config</button>
         <button data-tab="mods" data-parent-section="server" data-permission="mods" data-enshrouded-only>Mods (EML)</button>
         <button class="hidden" data-tab="bellwrightMods" data-parent-section="server" data-permission="mods" data-bellwright-only>Bellwright Mods</button>
-        <button class="hidden" data-tab="bellwrightFiles" data-parent-section="server" data-bellwright-only data-admin-only="true">Files</button>
+        <button class="hidden" data-tab="bellwrightFiles" data-parent-section="server" data-bellwright-only data-permission="files">Files</button>
         <button data-tab="accounts" data-parent-section="server" data-permission="accounts" data-enshrouded-only>Game Server Accounts</button>
         <button data-tab="saves" data-parent-section="server" data-permission="saves">Saves & Backups</button>
         <button data-tab="webhooks" data-parent-section="server" data-permission="settings">Webhooks</button>
@@ -186,7 +186,7 @@
       </form>
     </section>
 
-    <section id="bellwrightFiles" class="tab hidden" data-bellwright-only data-admin-only="true">
+    <section id="bellwrightFiles" class="tab hidden" data-bellwright-only data-permission="files">
       <div class="grid two">
         <div class="panel">
           <h2>Bellwright Files</h2>
@@ -468,6 +468,7 @@
           <label>Steam name <input name="steam_name"></label>
           <label>Steam email <input name="steam_email" type="email"></label>
           <label class="check"><input name="mods" type="checkbox"> Mods (enabled by default for admins and server owners)</label>
+          <label class="check"><input name="files" type="checkbox"> Files (Bellwright)</label>
           <button type="submit">Create User</button>
         </form>
       </div>
@@ -563,7 +564,7 @@
     <button id="closeUpdateProgress" type="button" hidden>Close</button>
   </dialog>
   <script src="/logs.js?v=20261106-downloads"></script>
-  <script src="/app.js?v=20261216-bellwright-save"></script>
+  <script src="/app.js?v=20261216-bellwright-file-permissions"></script>
   <script src="/mods.js?v=20261215-game-labels"></script>
   <script src="/bellwright-mods.js?v=20261216-village-pact"></script>
   <script src="/bellwright-files.js?v=20261216-bellwright-files"></script>
