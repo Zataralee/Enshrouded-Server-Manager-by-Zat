@@ -5,11 +5,13 @@
   const status = document.querySelector("#bellwrightFilesStatus");
   const up = document.querySelector("#bellwrightFilesUp");
   const upload = document.querySelector("#bellwrightFilesUpload");
+  const download = document.querySelector("#bellwrightFilesDownload");
   const picker = document.querySelector("#bellwrightFilesPicker");
   const endpoint = "/api/bellwright/files";
   let instance = "";
   let directory = "";
   let opened = null;
+  let selectedFile = null;
   let request = 0;
   let saving = false;
   let entries = [];
@@ -23,6 +25,20 @@
     form.elements.content.readOnly = !canSave;
     form.querySelector("button[type=submit]").disabled = !canSave;
     upload.disabled = !current() || !folderReady || state.server?.running || saving;
+    download.disabled = !current() || !selectedFile;
+  }
+
+  function selectFile(entry, button) {
+    ++request;
+    list.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+    button.setAttribute("aria-pressed", "true");
+    selectedFile = entry;
+    opened = null;
+    form.elements.content.value = "";
+    form.classList.add("hidden");
+    status.textContent = "";
+    updateEditor();
+    if (entry.previewable) open(entry.path);
   }
 
   async function open(path) {
@@ -36,26 +52,22 @@
         directory = result.path;
         entries = result.entries;
         folderReady = true;
+        selectedFile = null;
         document.querySelector("#bellwrightFilesPath").textContent = directory || "Server folder";
         up.disabled = !directory;
         list.replaceChildren();
         if (!result.entries.length) list.textContent = "This folder is empty.";
         for (const entry of entries) {
-          const row = document.createElement("div");
-          row.className = "actions";
           const button = document.createElement("button");
           button.type = "button";
           button.textContent = entry.name + (entry.folder ? "/" : "");
-          button.onclick = () => open(entry.path);
-          row.append(button);
-          if (!entry.folder) {
-            const download = document.createElement("a");
-            download.href = `${endpoint}/download?${new URLSearchParams({instance_id: id, path: entry.path})}`;
-            download.textContent = "Download";
-            download.setAttribute("aria-label", `Download ${entry.name}`);
-            row.append(download);
+          if (entry.folder) {
+            button.onclick = () => open(entry.path);
+          } else {
+            button.setAttribute("aria-pressed", "false");
+            button.onclick = () => selectFile(entry, button);
           }
-          list.append(row);
+          list.append(button);
         }
         opened = null;
         form.classList.add("hidden");
@@ -79,6 +91,7 @@
       directory = "";
       entries = [];
       folderReady = false;
+      selectedFile = null;
       opened = null;
       form.elements.content.value = "";
       form.classList.add("hidden");
@@ -114,6 +127,13 @@
   });
 
   upload.onclick = () => picker.click();
+  download.onclick = () => {
+    if (!current() || !selectedFile) return;
+    const link = document.createElement("a");
+    link.href = `${endpoint}/download?${new URLSearchParams({instance_id: instance, path: selectedFile.path})}`;
+    link.download = selectedFile.name;
+    link.click();
+  };
   picker.onchange = async () => {
     const file = picker.files[0];
     picker.value = "";

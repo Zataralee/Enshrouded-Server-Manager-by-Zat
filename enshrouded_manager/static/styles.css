@@ -243,6 +243,10 @@ dd { margin: 0; }
   height: auto;
   padding: 8px 10px;
 }
+#bellwrightFilesList button[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
+}
 .list .invite-card {
   display: grid;
   grid-template-columns: 1fr;

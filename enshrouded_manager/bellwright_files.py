@@ -11,6 +11,7 @@ from pathlib import Path
 TEXT_LIMIT = 1024 * 1024
 UPLOAD_LIMIT = 64 * 1024 * 1024
 CONFIG_TYPES = {".ini", ".json", ".cfg", ".conf", ".toml", ".yaml", ".yml", ".xml"}
+PREVIEW_TYPES = CONFIG_TYPES | {".txt", ".log", ".md"}
 
 
 def checked_path(root, relative, allow_missing_file=False):
@@ -50,12 +51,14 @@ def read(root, relative):
         for item in sorted(path.iterdir(), key=lambda item: (not item.is_dir(), item.name.casefold())):
             item_relative = f"{relative}/{item.name}" if relative else item.name
             try:
-                checked_path(root, item_relative)
+                checked = checked_path(root, item_relative)
+                folder = checked.is_dir()
+                previewable = not folder and checked.suffix.lower() in PREVIEW_TYPES and checked.stat().st_size <= TEXT_LIMIT
             except (ValueError, OSError):
                 continue
-            entries.append({"name": item.name, "path": item_relative, "folder": item.is_dir()})
+            entries.append({"name": item.name, "path": item_relative, "folder": folder, "previewable": previewable})
         return {"path": relative, "entries": entries}
-    if path.suffix.lower() not in CONFIG_TYPES | {".txt", ".log", ".md"} or path.stat().st_size > TEXT_LIMIT:
+    if path.suffix.lower() not in PREVIEW_TYPES or path.stat().st_size > TEXT_LIMIT:
         raise ValueError("This file is not a supported text file up to 1 MiB.")
     data = path.read_bytes()
     if len(data) > TEXT_LIMIT or b"\0" in data:

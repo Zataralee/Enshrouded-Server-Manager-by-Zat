@@ -27,9 +27,17 @@ from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlparse
 
 
-APP_VERSION = "0.9.7.7a"
+APP_VERSION = "0.9.7.8a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.7.8a",
+        "date": "2026-12-17",
+        "changes": [
+            "Moved Bellwright file downloads to a Download Selected button next to Upload file.",
+            "Highlighted the selected file and kept text previews available for supported files.",
+        ],
+    },
     {
         "version": "0.9.7.7a",
         "date": "2026-12-17",
