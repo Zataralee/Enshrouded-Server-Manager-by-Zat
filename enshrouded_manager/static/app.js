@@ -23,6 +23,7 @@ let activeInstanceId = localStorage.getItem("esm_active_instance_id") || "";
 let discoveredSaves = [];
 let uploadedSaveFiles = [];
 let uploadedSaveWorlds = [];
+const pendingBellwrightSaves = new Set();
 const permissions = ["setup", "control", "settings", "accounts", "mods", "logs", "saves", "backups"];
 
 function selectedInstance() {
@@ -266,6 +267,21 @@ function renderUploadedWorlds() {
 function renderStatus() {
   const s = state.server || {};
   const inst = selectedInstance();
+  const bellwright = inst.game === "bellwright";
+  const saving = pendingBellwrightSaves.has(inst.id) || s.save_status === "saving";
+  const saveButton = document.querySelector('[data-action="bellwrightSave"]');
+  saveButton.classList.toggle("hidden", !bellwright || !can("control"));
+  saveButton.disabled = !s.save_available || saving;
+  saveButton.textContent = saving ? "Saving…" : "Save Now";
+  const saveStatus = document.querySelector("#bellwrightSaveStatus");
+  const saveMessages = {
+    complete: "Save complete.",
+    rejected: "Bellwright did not complete the save. Try again once the world is ready.",
+    unconfirmed: "Save could not be confirmed. Check the last save time or try again.",
+  };
+  saveStatus.textContent = saving ? "Saving world…" : (saveMessages[s.save_status]
+    || (s.running && !s.save_available ? "Save Now will be available after the next server restart from ESM-Z." : ""));
+  saveStatus.classList.toggle("hidden", !bellwright || !can("control") || !saveStatus.textContent);
   const select = document.querySelector("#instanceSelect");
   if (document.activeElement !== select) {
     select.replaceChildren(...(state.instances || []).map(item =>
@@ -290,6 +306,7 @@ function renderStatus() {
     <dt>Last update</dt><dd>${s.last_updated_at || "None"}</dd>
     ${s.last_update_warning ? `<dt>Update warning</dt><dd class="warning">${escapeHtml(s.last_update_warning)}</dd>` : ""}
     <dt>Last stopped</dt><dd>${s.last_stopped_at || "None"}</dd>
+    ${bellwright ? `<dt>Last world save</dt><dd>${s.last_save_at ? escapeHtml(new Date(s.last_save_at).toLocaleString()) : "No save file yet"}</dd>` : ""}
     <dt>Uptime</dt><dd>${Math.floor((s.uptime_seconds || 0) / 60)} min</dd>
     <dt>Last exit</dt><dd>${s.last_exit_code ?? "None"}</dd>
     <dt>Manager activity</dt><dd>${s.activity || "idle"}</dd>
@@ -1497,6 +1514,20 @@ document.addEventListener("click", async event => {
   }
   const action = btn.dataset.action;
   if (!action) return;
+  if (action === "bellwrightSave") {
+    const instanceId = selectedInstanceId();
+    pendingBellwrightSaves.add(instanceId);
+    renderStatus();
+    try {
+      await api("/api/server/save-world", { method: "POST", body: JSON.stringify({ instance_id: instanceId }) });
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      pendingBellwrightSaves.delete(instanceId);
+      await refresh();
+    }
+    return;
+  }
   try {
     if (action === "start") await api("/api/server/start", { method: "POST", body: JSON.stringify({ instance_id: selectedInstanceId(), update: document.querySelector("#updateAction").checked }) });
     if (action === "stop") await api("/api/server/stop", { method: "POST", body: JSON.stringify({ instance_id: selectedInstanceId() }) });

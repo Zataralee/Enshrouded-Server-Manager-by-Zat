@@ -25,8 +25,8 @@ class SingleInstanceTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.app = self.root / "enshrouded_manager"
         self.data = self.app / "data"; self.data.mkdir(parents=True)
-        for name in ["manager.py", "eml_support.py", "eml_updates.py", "update_runtime.py", "log_downloads.py"]:
-            shutil.copy2(ROOT / "enshrouded_manager" / name, self.app / name)
+        for source in (ROOT / "enshrouded_manager").glob("*.py"):
+            shutil.copy2(source, self.app / source.name)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0)); self.port = sock.getsockname()[1]
         cfg = manager.default_config()

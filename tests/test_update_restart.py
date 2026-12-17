@@ -88,12 +88,8 @@ class RealRestartTests(unittest.TestCase):
             root = Path(temporary)
             app = root / "enshrouded_manager"
             app.mkdir()
-            for name in ("manager.py", "update_runtime.py", "log_downloads.py", "eml_updates.py"):
-                shutil.copy2(ROOT / "enshrouded_manager" / name, app / name)
-            # The beta branch also needs its existing EML module, but no game/mod binaries are run.
-            eml = ROOT / "enshrouded_manager" / "eml_support.py"
-            if eml.exists():
-                shutil.copy2(eml, app / eml.name)
+            for source in (ROOT / "enshrouded_manager").glob("*.py"):
+                shutil.copy2(source, app / source.name)
             if active_eml:
                 vendor = app / "vendor" / "eml-v0.2.0"
                 vendor.mkdir(parents=True)

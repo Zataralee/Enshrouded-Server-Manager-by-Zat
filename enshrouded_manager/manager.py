@@ -27,9 +27,17 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 
-APP_VERSION = "0.9.7.4a"
+APP_VERSION = "0.9.7.5a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.7.5a",
+        "date": "2026-12-16",
+        "changes": [
+            "Added Save Now and the last world save time to the Bellwright dashboard.",
+            "Added save completion status based on Bellwright's local admin response.",
+        ],
+    },
     {
         "version": "0.9.7.4a",
         "date": "2026-12-16",
@@ -351,6 +359,7 @@ import log_downloads
 import eml_updates
 import bellwright_mods
 import bellwright_files
+import bellwright_admin
 BUNDLED_VENDOR_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "vendor"
 DATA_DIR = APP_DIR / "data"
 MANAGER_CONFIG = DATA_DIR / "manager_config.json"
@@ -813,6 +822,7 @@ class ServerSupervisor:
         self.last_exit_code = None
         self.activity = "idle"
         self.last_scheduled_key = ""
+        self.save_status = ""
 
     def status(self):
         with self.lock:
@@ -823,7 +833,15 @@ class ServerSupervisor:
             pid = self.process.pid if running else (tracked_pid if external_running else None)
             started_at = self.started_at or inst.get("last_started_at")
             desired_running = bool(inst.get("desired_running", False))
+            save_facts = {}
+            if is_bellwright(inst):
+                save_facts = {
+                    "last_save_at": bellwright_last_save(self.instance_id),
+                    "save_available": bool(pid and inst.get("bellwright_admin_channel")),
+                    "save_status": self.save_status,
+                }
             return {
+                **save_facts,
                 "running": running or external_running,
                 "pid": pid,
                 "started_at": started_at,
@@ -836,6 +854,28 @@ class ServerSupervisor:
                 "last_updated_at": inst.get("last_updated_at", ""),
                 "last_update_warning": inst.get("last_update_warning", ""),
             }
+
+    def save_world(self):
+        with self.lock:
+            inst = get_instance(self.instance_id)
+            if not is_bellwright(inst):
+                raise ValueError("Save Now is available for Bellwright servers.")
+            status = self.status()
+            if not status["save_available"]:
+                raise ValueError("Start Bellwright from this version of ESM-Z to enable Save Now.")
+            if self.save_status == "saving":
+                raise ValueError("A save is already in progress.")
+            self.save_status = "saving"
+        outcome = "unconfirmed"
+        try:
+            saved = bellwright_admin.save_world(inst["bellwright_admin_channel"])
+            outcome = "complete" if saved else "rejected"
+        except (OSError, ValueError):
+            pass
+        finally:
+            with self.lock:
+                self.save_status = outcome
+        return outcome
 
     def start(self, update_first=False):
         with self.lock:
@@ -893,10 +933,14 @@ class ServerSupervisor:
                     creationflags |= subprocess.CREATE_BREAKAWAY_FROM_JOB
             command = [str(exe)]
             process_options = {}
+            admin_channel = None
             if bellwright:
                 settings = load_json(instance_config_path(self.instance_id), {})
                 command = bellwright_command(exe, settings)
                 environment = dict(os.environ)
+                admin_channel = bellwright_admin.new_channel()
+                environment["MIST_ADMIN_PORT"] = str(admin_channel["port"])
+                environment["MIST_ADMIN_SECRET"] = admin_channel["secret"]
                 environment.pop("VILLAGE_PACT_ADMIN_STEAM_ID", None)
                 if settings.get("villagePactAdminSteamId"):
                     environment["VILLAGE_PACT_ADMIN_STEAM_ID"] = settings["villagePactAdminSteamId"]
@@ -920,6 +964,7 @@ class ServerSupervisor:
                 desired_running=True,
                 last_started_at=self.started_at,
                 last_exit_code=None,
+                bellwright_admin_channel=admin_channel,
             )
             write_log(f"Started {get_instance(self.instance_id)['name']} pid={self.process.pid}")
             notify_webhook_event("server.started", self.instance_id, message=f"{get_instance(self.instance_id)['name']} started.")
@@ -1612,6 +1657,14 @@ def instance_save_path(instance_id=None):
     return safe_child(instance_path(instance_id), instance_path(instance_id) / save_dir)
 
 
+def bellwright_last_save(instance_id):
+    try:
+        timestamp = (instance_save_path(instance_id) / "World_auto.sav").stat().st_mtime
+    except (OSError, ValueError):
+        return None
+    return dt.datetime.fromtimestamp(timestamp, dt.timezone.utc).isoformat(timespec="seconds")
+
+
 def instance_query_port(instance_id=None):
     cfg = load_json(instance_config_path(instance_id), {})
     try:
@@ -2017,6 +2070,7 @@ def delete_manager_user(user_id):
 
 def public_instance(inst):
     item = dict(inst)
+    item.pop("bellwright_admin_channel", None)
     if item.get("installation_status") == "installing":
         with JOBS_LOCK:
             active = any(job.get("instance_id") == item["id"] and job.get("status") == "running" for job in JOBS.values())
@@ -2043,6 +2097,7 @@ def public_instance(inst):
 
 def public_removed_instance(inst):
     item = dict(inst)
+    item.pop("bellwright_admin_channel", None)
     item.pop("ftp_backup", None)
     item.pop("webhook", None)
     item.pop("webhooks", None)
@@ -4440,6 +4495,14 @@ class Handler(SimpleHTTPRequestHandler):
                     return
                 clear_removed_instances()
                 return self.send_json({"ok": True})
+            if route == "/api/server/save-world":
+                if not self.require_perm("control"):
+                    return
+                body = self.json_body()
+                inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
+                if inst["id"] != body.get("instance_id"):
+                    raise FileNotFoundError("Choose the Bellwright server to save.")
+                return self.send_json({"save_status": supervisor(inst["id"]).save_world()})
             if route == "/api/server/start":
                 if not self.require_perm("control"):
                     return

@@ -92,9 +92,11 @@
             <button data-action="stop" data-permission="control">Stop</button>
             <button data-action="restart" data-permission="control">Restart</button>
             <button data-action="update" data-permission="control">Update Check</button>
+            <button data-action="bellwrightSave" class="hidden">Save Now</button>
           </div>
           <label class="check" data-permission="control"><input id="updateAction" type="checkbox"> Always run update check before start/restart</label>
           <dl id="serverFacts"></dl>
+          <p id="bellwrightSaveStatus" class="hidden" role="status"></p>
         </div>
         <div class="panel">
           <h2>Scheduled Restarts</h2>
@@ -561,7 +563,7 @@
     <button id="closeUpdateProgress" type="button" hidden>Close</button>
   </dialog>
   <script src="/logs.js?v=20261106-downloads"></script>
-  <script src="/app.js?v=20261216-bellwright-files"></script>
+  <script src="/app.js?v=20261216-bellwright-save"></script>
   <script src="/mods.js?v=20261215-game-labels"></script>
   <script src="/bellwright-mods.js?v=20261216-village-pact"></script>
   <script src="/bellwright-files.js?v=20261216-bellwright-files"></script>
