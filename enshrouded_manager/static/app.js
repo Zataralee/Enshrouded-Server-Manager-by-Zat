@@ -301,6 +301,10 @@ function renderStatus() {
   for (const action of ["cancelBellwrightRestart", "delayBellwrightRestart"]) {
     document.querySelector(`[data-action="${action}"]`).disabled = !s.restart_controls_enabled;
   }
+  document.querySelector('[data-action="restartBellwrightNow"]').disabled = !s.restart_now_available;
+  const modUpdateStatus = document.querySelector("#bellwrightModUpdateStatus");
+  modUpdateStatus.textContent = s.mod_update_message || "";
+  modUpdateStatus.classList.toggle("hidden", !bellwright || !modUpdateStatus.textContent);
   for (const action of ["start", "stop", "restart", "update"]) {
     document.querySelector(`[data-action="${action}"]`).disabled = bellwright && !!s.operation_pending;
   }
@@ -1557,6 +1561,15 @@ document.addEventListener("click", async event => {
     if (action === "cancelBellwrightRestart" || action === "delayBellwrightRestart") {
       const endpoint = action === "cancelBellwrightRestart" ? "cancel-restart" : "delay-restart";
       await api(`/api/server/${endpoint}`, {method: "POST", body: JSON.stringify({instance_id: selectedInstanceId()})});
+      await refresh();
+      return;
+    }
+    if (action === "restartBellwrightNow") {
+      const instanceId = selectedInstanceId();
+      await api("/api/server/restart-now", {method: "POST", body: JSON.stringify({
+        instance_id: instanceId, update: document.querySelector("#updateAction").checked,
+      })});
+      toast("Saving before immediate restart…");
       await refresh();
       return;
     }

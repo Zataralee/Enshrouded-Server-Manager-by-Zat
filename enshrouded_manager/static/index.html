@@ -97,10 +97,12 @@
           <label class="check" data-permission="control"><input id="updateAction" type="checkbox"> Always run update check before start/restart</label>
           <dl id="serverFacts"></dl>
           <p id="bellwrightSaveStatus" class="hidden" role="status"></p>
+          <p id="bellwrightModUpdateStatus" class="hidden" role="status" aria-live="polite"></p>
           <div id="bellwrightRestartControls" class="hidden" data-bellwright-only data-permission="control">
             <div class="actions">
               <button type="button" data-action="cancelBellwrightRestart" disabled>Cancel Restart</button>
               <button type="button" data-action="delayBellwrightRestart" disabled>Delay Restart (+30 min)</button>
+              <button type="button" data-action="restartBellwrightNow" disabled>Save &amp; Restart Now</button>
             </div>
             <p id="bellwrightOperationStatus" role="status" aria-live="polite"></p>
           </div>
@@ -178,7 +180,9 @@
       <div class="grid two">
         <div class="panel">
           <h2>Bellwright Mods</h2>
-          <p class="form-note">Stop the server before making changes. Bellwright loads enabled mods the next time it starts.</p>
+          <p class="form-note">Enabled Workshop mods are checked and updated before the server starts. Stop the server before making changes.</p>
+          <div class="actions"><button id="bellwrightModCheckUpdates" type="button">Check for Updates</button></div>
+          <p id="bellwrightModStartupStatus" role="status" aria-live="polite"></p>
           <div id="bellwrightModList" class="list"></div>
           <p id="bellwrightModStatus" role="status" aria-live="polite"></p>
         </div>
@@ -592,9 +596,9 @@
     <button id="closeUpdateProgress" type="button" hidden>Close</button>
   </dialog>
   <script src="/logs.js?v=20261106-downloads"></script>
-  <script src="/app.js?v=20261218-bellwright-warnings"></script>
+  <script src="/app.js?v=20261218-bellwright-mod-updates"></script>
   <script src="/mods.js?v=20261215-game-labels"></script>
-  <script src="/bellwright-mods.js?v=20261216-village-pact"></script>
+  <script src="/bellwright-mods.js?v=20261218-workshop-updates"></script>
   <script src="/bellwright-files.js?v=20261217-file-selection"></script>
   <script src="/eml-updates.js?v=20261106-eml-updates"></script>
 </body>

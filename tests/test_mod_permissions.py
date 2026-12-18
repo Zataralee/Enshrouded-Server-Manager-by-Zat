@@ -131,6 +131,23 @@ class ModPermissionsTests(unittest.TestCase):
         self.assertEqual(403, self.request("/api/mods/loader", "POST"))
         self.adapter.assert_not_called()
 
+    def test_bellwright_workshop_check_and_immediate_restart_are_scoped(self):
+        for instance in (self.assigned, self.foreign):
+            manager.update_instance_metadata(instance["id"], game="bellwright")
+        user = manager.create_manager_user({"username": "bellwright-operator", "password": "test",
+                                            "assigned_instance_ids": [self.assigned["id"]]})
+        sup = self.start_http(user)
+        self.assertEqual(403, self.request("/api/bellwright/mods/updates"))
+        self.assertEqual(403, self.request("/api/server/restart-now", "POST"))
+        manager.update_manager_user(user["id"], {"permissions": ["mods", "control"]})
+        with mock.patch.object(manager, "bellwright_workshop_details", return_value={}):
+            self.assertEqual(200, self.request("/api/bellwright/mods/updates"))
+            self.assertEqual(403, self.request("/api/bellwright/mods/updates", instance=self.foreign["id"]))
+        self.assertEqual(403, self.request("/api/server/restart-now", "POST", instance=self.foreign["id"]))
+        sup.restart_now.assert_not_called()
+        self.assertEqual(200, self.request("/api/server/restart-now", "POST"))
+        sup.restart_now.assert_called_once_with(update_first=False)
+
     def test_bellwright_files_requires_grant_and_exact_server_scope(self):
         for instance in (self.assigned, self.foreign):
             manager.update_instance_metadata(instance["id"], game="bellwright")

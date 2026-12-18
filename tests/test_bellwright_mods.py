@@ -78,6 +78,32 @@ class BellwrightModsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.store.install_workshop(source)
 
+    def test_workshop_replacement_preserves_enabled_state_and_edited_settings(self):
+        with tempfile.TemporaryDirectory() as download:
+            source = Path(download).resolve()
+            (source / "modinfo.json").write_text('{"title":"Example","folderName":"Example","steamId":123}', encoding="utf-8")
+            (source / "Example.pak").write_bytes(b"old")
+            (source / "edited.json").write_text('{"rate":1}', encoding="utf-8")
+            (source / "untouched.json").write_text('{"rate":1}', encoding="utf-8")
+            self.store.install_workshop(source, "123", 10)
+            self.store.config("Example", "edited.json", '{"rate":7}')
+            self.store.set_enabled("Example", True)
+            (source / "Example.pak").write_bytes(b"new")
+            (source / "edited.json").write_text('{"rate":2}', encoding="utf-8")
+            (source / "untouched.json").write_text('{"rate":2}', encoding="utf-8")
+            self.store.install_workshop(source, "123", 20, replace_mod="Example")
+            mod = self.store.list()[0]
+            self.assertTrue(mod["enabled"])
+            self.assertEqual(("123", 20), (mod["workshop_id"], mod["workshop_updated"]))
+            self.assertEqual(b"new", (self.store.active / "Example" / "Example.pak").read_bytes())
+            self.assertEqual({"rate":7}, json.loads(self.store.config("Example", "edited.json")))
+            self.assertEqual({"rate":2}, json.loads(self.store.config("Example", "untouched.json")))
+            backup = self.store.backups / "active" / "Example"
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            (self.store.active / "Example").rename(backup)
+            self.store.recover_updates()
+            self.assertTrue(self.store.list()[0]["enabled"])
+
     def test_generated_settings_editor_only_updates_the_selected_mod(self):
         self.install({"modinfo.json": '{"folderName":"ExampleMod"}', "Mod.pak": b"fixture"})
         mine = "/Game/Mods/ExampleMod/Settings/Logic.Logic_C"

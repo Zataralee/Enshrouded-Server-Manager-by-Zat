@@ -1,10 +1,12 @@
 """Manage server-side Bellwright ModKit packages within one instance."""
 
 import json
+import hashlib
 import re
 import shutil
 import stat
 import tempfile
+import time
 import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlsplit
@@ -16,6 +18,7 @@ MAX_CONFIG = 512 * 1024
 MAX_MANIFEST = 4 * 1024 * 1024
 WORKSHOP_APP_ID = "1812450"
 SERVER_SETTINGS = "@server-settings"
+WORKSHOP_RECORD = ".esm-workshop.json"
 CONFIG_TYPES = {".ini", ".json", ".cfg", ".toml", ".yaml", ".yml", ".txt"}
 PACKAGE_TYPES = CONFIG_TYPES | {".pak", ".sig", ".ucas", ".utoc", ".md", ".png", ".jpg", ".jpeg", ".webp"}
 
@@ -50,6 +53,7 @@ class ModStore:
         self.root = Path(instance_path).resolve()
         self.active = self.path(self.root / "Bellwright" / "Content" / "Mods")
         self.disabled = self.path(self.root / ".esm-disabled-bellwright-mods")
+        self.backups = self.path(self.root / ".esm-workshop-update-backups")
 
     def path(self, path):
         path = Path(path)
@@ -83,10 +87,42 @@ class ModStore:
                 except (OSError, ValueError):
                     pass
             mod = {"id": folder.name, "name": name, "enabled": enabled, "config_files": self.config_files(folder)}
+            record = self.workshop_record(folder)
+            workshop_id = record.get("id") or workshop_id
+            if isinstance(workshop_id, str) and re.fullmatch(r"[1-9][0-9]{0,19}", workshop_id):
+                mod["workshop_id"] = workshop_id
+                mod["workshop_updated"] = record.get("updated")
+                mod["workshop_installed_at"] = record.get("installed_at")
             if workshop_id == "3819265508" or folder.name == "VillagePactClient":
                 mod["host_required"] = True
             mods.append(mod)
         return mods
+
+    def workshop_record(self, folder):
+        path = self.path(folder / WORKSHOP_RECORD)
+        if not path.is_file() or path.stat().st_size > MAX_MANIFEST:
+            return {}
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            return record if isinstance(record, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def recover_updates(self):
+        for state, destination in (("active", self.active), ("disabled", self.disabled)):
+            backup_root = self.path(self.backups / state)
+            if not backup_root.is_dir():
+                continue
+            for backup in backup_root.iterdir():
+                backup = self.path(backup)
+                if not valid_component(backup.name) or not backup.is_dir():
+                    raise ValueError("Invalid Workshop update backup.")
+                target = self.path(destination / backup.name)
+                if target.exists():
+                    shutil.rmtree(backup)
+                else:
+                    destination.mkdir(parents=True, exist_ok=True)
+                    backup.rename(target)
 
     def config_files(self, folder):
         files = sorted(file.relative_to(folder).as_posix() for file in folder.rglob("*")
@@ -157,7 +193,7 @@ class ModStore:
         return self.install_files({p: item.file_size for p, item in files.items()},
                                   lambda path: archive.read(files[path]), copy)
 
-    def install_workshop(self, source):
+    def install_workshop(self, source, item_id=None, updated=None, replace_mod=None):
         source = Path(source)
         if not source.is_dir() or source.resolve() != source:
             raise ValueError("SteamCMD did not produce a Workshop mod folder.")
@@ -177,9 +213,10 @@ class ModStore:
             if len(sizes) > 2000:
                 raise ValueError("The Workshop mod exceeds 2,000 files.")
         return self.install_files(sizes, lambda path: (source / path).read_bytes(),
-                                  lambda path, destination: shutil.copyfile(source / path, destination))
+                                  lambda path, destination: shutil.copyfile(source / path, destination),
+                                  item_id=item_id, updated=updated, replace_mod=replace_mod)
 
-    def install_files(self, files, read, copy):
+    def install_files(self, files, read, copy, item_id=None, updated=None, replace_mod=None):
         if sum(files.values()) > MAX_EXPANDED:
             raise ValueError("The mod exceeds 1 GiB when unpacked.")
         manifests = [path for path in files if path.name == "modinfo.json"]
@@ -194,8 +231,15 @@ class ModStore:
             raise ValueError("The mod includes files outside its folder or unsupported file types.")
         if not any(path.suffix.lower() in {".pak", ".utoc"} for path in files):
             raise ValueError("The ZIP is missing its ModKit content files.")
+        if item_id and str(info.get("steamId") or item_id) not in {item_id, "0"}:
+            raise ValueError("The Workshop package identifies a different item.")
+        previous = None
+        if replace_mod is not None:
+            enabled, previous = self.lookup(replace_mod)
+            if folder_name != previous.name:
+                raise ValueError("The Workshop update changed its mod folder name.")
         for root in (self.active, self.disabled):
-            if root.exists() and any(path.name.casefold() == folder_name.casefold() for path in root.iterdir()):
+            if root.exists() and any(path.name.casefold() == folder_name.casefold() and path != previous for path in root.iterdir()):
                 raise ValueError("A mod with this folder name is already installed.")
         self.disabled.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".esm-mod-", dir=self.root) as temporary:
@@ -204,7 +248,42 @@ class ModStore:
                 destination = stage.joinpath(*path.relative_to(manifest.parent).parts)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 copy(path, destination)
-            stage.rename(self.path(self.disabled / folder_name))
+            if item_id:
+                defaults = {}
+                for file in stage.rglob("*"):
+                    if file.is_file() and file.suffix.lower() in CONFIG_TYPES and file.name.lower() != "modinfo.json":
+                        with file.open("rb") as source:
+                            defaults[file.relative_to(stage).as_posix()] = hashlib.file_digest(source, "sha256").hexdigest()
+                if previous:
+                    old_defaults = self.workshop_record(previous).get("defaults", {})
+                    if not isinstance(old_defaults, dict):
+                        old_defaults = {}
+                    for relative in self.config_files(previous):
+                        if relative == SERVER_SETTINGS:
+                            continue
+                        old = self.path(previous / relative)
+                        if hashlib.sha256(old.read_bytes()).hexdigest() != old_defaults.get(relative):
+                            target = stage / relative
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copyfile(old, target)
+                (stage / WORKSHOP_RECORD).write_text(json.dumps({
+                    "id": item_id, "updated": updated, "installed_at": int(time.time()), "defaults": defaults,
+                }), encoding="utf-8")
+            if previous:
+                backup_root = self.path(self.backups / ("active" if enabled else "disabled"))
+                backup_root.mkdir(parents=True, exist_ok=True)
+                backup = self.path(backup_root / folder_name)
+                if backup.exists():
+                    raise ValueError("A previous Workshop update must be recovered first.")
+                previous.rename(backup)
+                try:
+                    stage.rename(previous)
+                except Exception:
+                    backup.rename(previous)
+                    raise
+                shutil.rmtree(backup)
+            else:
+                stage.rename(self.path(self.disabled / folder_name))
         return folder_name
 
     def set_enabled(self, mod_id, enabled):

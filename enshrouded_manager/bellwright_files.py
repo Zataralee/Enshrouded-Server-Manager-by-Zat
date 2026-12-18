@@ -41,7 +41,7 @@ def checked_path(root, relative, allow_missing_file=False):
 def editable(relative):
     return (Path(relative).suffix.lower() in CONFIG_TYPES
             and relative.lower() != "bellwright_server.json"
-            and Path(relative).name.lower() != "modinfo.json")
+            and Path(relative).name.lower() not in {"modinfo.json", ".esm-workshop.json"})
 
 
 def read(root, relative):

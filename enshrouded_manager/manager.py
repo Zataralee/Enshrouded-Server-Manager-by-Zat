@@ -25,12 +25,20 @@ import re
 from http import HTTPStatus
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlparse
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlparse
 
 
-APP_VERSION = "0.9.8.0a"
+APP_VERSION = "0.9.8.1a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.8.1a",
+        "date": "2026-12-18",
+        "changes": [
+            "Added Bellwright Workshop mod update checks, automatic updates before server startup, and per-mod progress.",
+            "Added Save & Restart Now to bypass a pending restart warning or delay and require a confirmed world save before restarting.",
+        ],
+    },
     {
         "version": "0.9.8.0a",
         "date": "2026-12-18",
@@ -900,7 +908,10 @@ class ServerSupervisor:
         self.restart_cancelled = False
         self.restart_delay = 0
         self.restart_update_first = False
+        self.restart_now_requested = False
         self.warning_changed = threading.Condition(self.lock)
+        self.mod_update_message = ""
+        self.starting = False
 
     def status(self):
         with self.lock:
@@ -918,13 +929,17 @@ class ServerSupervisor:
                     "last_save_at": bellwright_last_save(self.instance_id),
                     "save_available": bool(pid and inst.get("bellwright_admin_channel")),
                     "save_status": self.save_status,
-                    "operation_pending": bool(deferred) or self.operation_thread is not None or self.activity == "warning",
+                    "operation_pending": bool(deferred) or self.operation_thread is not None or self.activity == "warning" or self.starting or self.activity == "installing_mod",
                     "operation_active": self.operation_thread is not None or self.activity == "warning",
                     "operation_message": ("Restart delayed." if deferred and self.operation_thread is None else self.operation_message),
                     "warning_remaining": max(0, math.ceil(
                         deferred["at"] - time.time() if deferred and self.operation_thread is None
                         else self.warning_deadline - time.monotonic())),
                     "restart_controls_enabled": self.restart_controls_enabled or bool(deferred and self.operation_thread is None),
+                    "restart_now_available": bool(pid and inst.get("bellwright_admin_channel") and not self.starting and
+                                                  self.save_status != "saving" and
+                                                  (self.restart_controls_enabled or (self.operation_thread is None and self.activity == "idle"))),
+                    "mod_update_message": self.mod_update_message,
                 }
             return {
                 **save_facts,
@@ -979,10 +994,10 @@ class ServerSupervisor:
             raise RuntimeError("Bellwright rejected the admin command.")
         return result
 
-    def queue_operation(self, restarting, update_first=False, scheduled_at=None):
+    def queue_operation(self, restarting, update_first=False, scheduled_at=None, immediate=False):
         global ACTIVE_OPERATIONS
         with self.lock:
-            if self.operation_thread is not None or self.activity != "idle" or self.save_status == "saving":
+            if self.operation_thread is not None or self.starting or self.activity != "idle" or self.save_status == "saving":
                 raise RuntimeError("Another Bellwright server operation is already in progress.")
             inst = get_instance(self.instance_id)
             deferred = inst.get("bellwright_deferred_restart")
@@ -991,7 +1006,8 @@ class ServerSupervisor:
             self.restart_cancelled = False
             self.restart_delay = 0
             self.restart_update_first = update_first
-            self.restart_controls_enabled = restarting and self.status()["running"]
+            self.restart_now_requested = immediate
+            self.restart_controls_enabled = restarting and not immediate and self.status()["running"]
             def run():
                 global ACTIVE_OPERATIONS
                 try:
@@ -1016,6 +1032,7 @@ class ServerSupervisor:
                         self.restart_controls_enabled = False
                         self.restart_cancelled = False
                         self.restart_delay = 0
+                        self.restart_now_requested = False
                     with OPERATIONS:
                         ACTIVE_OPERATIONS -= 1
             self.operation_message = "Preparing restart…" if restarting else "Preparing shutdown…"
@@ -1024,6 +1041,7 @@ class ServerSupervisor:
                 if MAINTENANCE.is_set():
                     self.operation_thread = None
                     self.restart_controls_enabled = False
+                    self.restart_now_requested = False
                     raise RuntimeError("Wait for the manager update to finish.")
                 ACTIVE_OPERATIONS += 1
             try:
@@ -1031,6 +1049,7 @@ class ServerSupervisor:
             except Exception:
                 self.operation_thread = None
                 self.restart_controls_enabled = False
+                self.restart_now_requested = False
                 with OPERATIONS:
                     ACTIVE_OPERATIONS -= 1
                 raise
@@ -1063,6 +1082,29 @@ class ServerSupervisor:
                 self.operation_message = "Restart delayed by 30 minutes."
             self.warning_changed.notify_all()
 
+    def restart_now(self, update_first=False):
+        with self.warning_changed:
+            if not self.status().get("restart_now_available"):
+                raise RuntimeError("Wait for the current save or server operation to finish.")
+            if self.operation_thread is not None:
+                self.restart_now_requested = True
+                self.restart_delay = 0
+                self.restart_controls_enabled = False
+                self.operation_message = "Restarting as soon as the world save is confirmed."
+                self.warning_changed.notify_all()
+                return
+            inst = get_instance(self.instance_id)
+            deferred = inst.get("bellwright_deferred_restart")
+            if deferred:
+                update_first = deferred.get("update_first", False)
+                update_instance_metadata(self.instance_id, bellwright_deferred_restart=None)
+            try:
+                self.queue_operation(restarting=True, update_first=update_first, immediate=True)
+            except Exception:
+                if deferred:
+                    update_instance_metadata(self.instance_id, bellwright_deferred_restart=deferred)
+                raise
+
     def warn_players(self, inst, restarting, scheduled_at):
         settings = bellwright_warning_settings(inst)
         action = "restart" if restarting else "shutdown"
@@ -1076,13 +1118,21 @@ class ServerSupervisor:
                 self.warning_deadline = deadline
                 remaining = max(0, deadline - time.monotonic())
                 cancelled = restarting and self.restart_cancelled
+                immediate = restarting and self.restart_now_requested
                 delayed = restarting and self.restart_delay > 0
-                if not cancelled and not delayed and remaining <= 0:
+                if not cancelled and not delayed and (remaining <= 0 or immediate):
                     self.restart_controls_enabled = False
                     self.warning_deadline = 0
                     if restarting and inst.get("bellwright_deferred_restart"):
                         update_instance_metadata(self.instance_id, bellwright_deferred_restart=None)
-                    return
+                    if not immediate or not announced:
+                        return
+            if immediate and not cancelled:
+                try:
+                    self.admin_command("countdown_cancel")
+                except RuntimeError as exc:
+                    write_log(f"Could not clear the old countdown for {inst['name']}: {exc}")
+                return
             if cancelled or delayed:
                 if announced:
                     self.admin_command("countdown_cancel")
@@ -1090,6 +1140,12 @@ class ServerSupervisor:
                 with self.warning_changed:
                     if self.restart_cancelled:
                         raise RuntimeError("Restart cancelled by a dashboard user.")
+                    if self.restart_now_requested:
+                        self.restart_controls_enabled = False
+                        self.warning_deadline = 0
+                        if inst.get("bellwright_deferred_restart"):
+                            update_instance_metadata(self.instance_id, bellwright_deferred_restart=None)
+                        return
                     target = time.time() + max(0, base_deadline + self.restart_delay - time.monotonic())
                     update_instance_metadata(self.instance_id, bellwright_deferred_restart={
                         "at": target, "update_first": self.restart_update_first,
@@ -1104,7 +1160,7 @@ class ServerSupervisor:
                     self.operation_message = f"Players warned. {action.capitalize()} pending."
                 continue
             with self.warning_changed:
-                if restarting and (self.restart_cancelled or deadline != base_deadline + self.restart_delay):
+                if restarting and (self.restart_cancelled or self.restart_now_requested or deadline != base_deadline + self.restart_delay):
                     continue
                 if not announced:
                     self.operation_message = "Waiting for restart." if restarting else "Waiting for shutdown."
@@ -1112,6 +1168,19 @@ class ServerSupervisor:
                 self.warning_changed.wait(timeout=wait)
 
     def start(self, update_first=False):
+        with self.lock:
+            if self.starting or self.activity != "idle":
+                raise RuntimeError("A server operation is already in progress.")
+            self.starting = True
+        try:
+            return self.start_server(update_first)
+        finally:
+            with self.lock:
+                self.starting = False
+                if self.activity in {"starting", "updating", "checking_mods", "updating_mods"}:
+                    self.activity = "idle"
+
+    def start_server(self, update_first=False):
         with self.lock:
             if self.operation_thread is not None and self.operation_thread is not threading.current_thread():
                 raise RuntimeError("Another Bellwright server operation is already in progress.")
@@ -1123,6 +1192,8 @@ class ServerSupervisor:
                 self.activity = "idle"
                 update_instance_metadata(self.instance_id, desired_running=True)
                 return
+            if self.activity != "idle":
+                raise RuntimeError("A server operation is already in progress.")
             self.intentional_stop = False
             self.activity = "updating" if update_first else "starting"
         if update_first:
@@ -1140,6 +1211,23 @@ class ServerSupervisor:
                 update_instance_metadata(self.instance_id, last_update_warning=warning)
                 with self.lock:
                     self.activity = "starting"
+        if is_bellwright(inst):
+            try:
+                with self.lock:
+                    self.activity = "checking_mods"
+                    self.mod_update_message = "Checking Workshop mods. The server will start when the checks and updates finish."
+                update_bellwright_mods_before_start(inst, self)
+                with self.lock:
+                    self.mod_update_message = "Workshop mods are up to date. Starting server."
+                    self.activity = "starting"
+            except Exception as exc:
+                with self.lock:
+                    self.activity = "idle"
+                    self.intentional_stop = True
+                    self.mod_update_message = f"Server start cancelled: {exc}"
+                    update_instance_metadata(self.instance_id, desired_running=False)
+                write_log(f"{inst['name']}: {self.mod_update_message}")
+                raise RuntimeError(self.mod_update_message) from exc
         with self.lock:
             if self.process is not None and self.process.poll() is None:
                 self.activity = "idle"
@@ -1194,6 +1282,7 @@ class ServerSupervisor:
             self.started_at = now_iso()
             self.last_exit_code = None
             self.activity = "idle"
+            self.mod_update_message = ""
             update_instance_metadata(
                 self.instance_id,
                 pid=self.process.pid,
@@ -1230,6 +1319,8 @@ class ServerSupervisor:
             if self.operation_thread is not None and self.operation_thread is not threading.current_thread():
                 raise RuntimeError("Another Bellwright server operation is already in progress.")
             inst = get_instance(self.instance_id)
+            if self.starting or self.activity in {"checking_mods", "updating_mods", "installing_mod"}:
+                raise RuntimeError("Wait for the mod operation to finish.")
             if inst.get("bellwright_deferred_restart") and self.operation_thread is None:
                 raise RuntimeError("Cancel the pending restart before stopping this server.")
             status = self.status()
@@ -1321,6 +1412,8 @@ class ServerSupervisor:
 
     def monitor_once(self):
         with self.lock:
+            if self.starting:
+                return
             inst = get_instance(self.instance_id)
             proc = self.process
             desired_running = bool(inst.get("desired_running", False))
@@ -3488,7 +3581,60 @@ def steamcmd_update_command(exe, target_dir, app_id=APP_ID):
             "+app_update", app_id, "validate", "+quit"]
 
 
-def download_bellwright_workshop_mod(inst, link):
+def bellwright_workshop_details(item_ids):
+    item_ids = list(dict.fromkeys(item_ids))
+    if not item_ids:
+        return {}
+    data = {"itemcount": str(len(item_ids))}
+    data.update({f"publishedfileids[{index}]": item for index, item in enumerate(item_ids)})
+    request = urllib.request.Request(
+        "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/",
+        data=urlencode(data).encode("ascii"), method="POST",
+    )
+    with urlopen_https(request, timeout=20) as response:
+        details = json.load(response)["response"]["publishedfiledetails"]
+    return {str(item["publishedfileid"]): item["time_updated"] for item in details
+            if item.get("result") == 1 and str(item.get("consumer_app_id")) == bellwright_mods.WORKSHOP_APP_ID
+            and type(item.get("time_updated")) is int and item["time_updated"] > 0}
+
+
+def bellwright_mod_update_status(mod, details):
+    item = mod.get("workshop_id")
+    if not item:
+        return "manual"
+    if item not in details:
+        return "unavailable"
+    if type(mod.get("workshop_updated")) is not int:
+        return "unverified"
+    return "current" if mod["workshop_updated"] == details[item] else "update_available"
+
+
+def update_bellwright_mods_before_start(inst, sup):
+    store = bellwright_mods.ModStore(inst["path"])
+    with sup.lock:
+        store.recover_updates()
+        mods = [mod for mod in store.list() if mod["enabled"] and mod.get("workshop_id")]
+    details = bellwright_workshop_details([mod["workshop_id"] for mod in mods])
+    for mod in mods:
+        status = bellwright_mod_update_status(mod, details)
+        if status == "current":
+            continue
+        if status == "unavailable":
+            raise RuntimeError(f"Steam Workshop could not verify {mod['name']}.")
+        item = mod["workshop_id"]
+        with sup.lock:
+            sup.activity = "updating_mods"
+            sup.mod_update_message = f"Updating {mod['name']} from Steam Workshop. The server will start when mod updates finish."
+        write_log(f"{inst['name']}: {sup.mod_update_message}")
+        try:
+            download_bellwright_workshop_mod(inst, f"https://steamcommunity.com/sharedfiles/filedetails/?id={item}",
+                                            lambda source: store.install_workshop(source, item, details[item], replace_mod=mod["id"]),
+                                            expected_updated=details[item])
+        except Exception as exc:
+            raise RuntimeError(f"Could not update {mod['name']}: {exc}") from exc
+
+
+def download_bellwright_workshop_mod(inst, link, apply=None, expected_updated=None):
     item_id = bellwright_mods.workshop_id(link)
     root = instance_path(inst["id"])
     log_path = safe_child(root, root / "logs" / "esm-steamcmd.log")
@@ -3500,7 +3646,10 @@ def download_bellwright_workshop_mod(inst, link):
         code, tail = steamcmd_execute(command, log_path, stage="Workshop download", timeout=600)
         if code or not re.search(rf"\bSuccess\. Downloaded item {item_id}\b", tail):
             raise RuntimeError("SteamCMD could not download this Workshop mod anonymously. Check that it is a public Bellwright item and see Logs > esm-steamcmd.log for details.")
-        return exe.parent / "steamapps" / "workshop" / "content" / app_id / item_id
+        source = exe.parent / "steamapps" / "workshop" / "content" / app_id / item_id
+        if expected_updated is not None and bellwright_workshop_details([item_id]).get(item_id) != expected_updated:
+            raise RuntimeError("Workshop item changed during download. Retry to download its newest version.")
+        return apply(source) if apply else source
 
 
 def steamcmd_execute(command, log_path, stage="update", timeout=None):
@@ -4471,19 +4620,24 @@ class Handler(SimpleHTTPRequestHandler):
                     if route.path.endswith("/download"):
                         return self.download_file(*bellwright_files.open_download(inst["path"], query.get("path", [""])[0]))
                     return self.send_json(bellwright_files.read(inst["path"], query.get("path", [""])[0]))
-                if route.path in {"/api/bellwright/mods", "/api/bellwright/mods/config"}:
+                if route.path in {"/api/bellwright/mods", "/api/bellwright/mods/config", "/api/bellwright/mods/updates"}:
                     if not self.require_perm("mods"):
                         return
                     query = parse_qs(route.query)
                     inst = get_instance_for_user(self.current_user(), query.get("instance_id", [None])[0])
-                    if not is_bellwright(inst):
+                    if inst["id"] != query.get("instance_id", [None])[0] or not is_bellwright(inst):
                         raise PermissionError("Select a Bellwright server to manage its mods.")
                     store = bellwright_mods.ModStore(inst["path"])
                     with supervisor(inst["id"]).lock:
                         if route.path.endswith("/config"):
                             content = store.config(query.get("mod_id", [""])[0], query.get("file", [""])[0])
                             return self.send_json({"content": content})
-                        return self.send_json({"mods": store.list()})
+                        mods = store.list()
+                    if route.path.endswith("/updates"):
+                        details = bellwright_workshop_details([mod["workshop_id"] for mod in mods if mod.get("workshop_id")])
+                        return self.send_json({"updates": {mod["id"]: {"status": bellwright_mod_update_status(mod, details),
+                                                                      "latest": details.get(mod.get("workshop_id"))} for mod in mods}})
+                    return self.send_json({"mods": mods})
                 if route.path in {"/api/mods", "/api/mods/config", "/api/mods/log"}:
                     if not self.require_perm("mods"):
                         return
@@ -4738,23 +4892,34 @@ class Handler(SimpleHTTPRequestHandler):
                 else:
                     body = self.json_body(max_bytes=bellwright_mods.MAX_CONFIG * 6 + 4096)
                 inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
-                if not is_bellwright(inst):
+                if inst["id"] != body.get("instance_id") or not is_bellwright(inst):
                     raise PermissionError("Select a Bellwright server to manage its mods.")
                 sup = supervisor(inst["id"])
-                workshop_source = None
                 if route.endswith("/workshop"):
-                    if sup.status().get("running") or not instance_exe_path(inst["id"]).is_file():
-                        raise ValueError("Install and stop the Bellwright server before changing mods.")
-                    workshop_source = download_bellwright_workshop_mod(inst, body.get("link"))
+                    with sup.lock:
+                        if sup.status().get("running") or sup.activity != "idle" or not instance_exe_path(inst["id"]).is_file():
+                            raise ValueError("Install and stop the Bellwright server before changing mods.")
+                        sup.activity = "installing_mod"
+                    try:
+                        link = body.get("link")
+                        item = bellwright_mods.workshop_id(link)
+                        updated = bellwright_workshop_details([item]).get(item)
+                        if updated is None:
+                            raise ValueError("Steam could not verify this Bellwright Workshop item.")
+                        store = bellwright_mods.ModStore(inst["path"])
+                        download_bellwright_workshop_mod(inst, link,
+                                                        lambda source: store.install_workshop(source, item, updated),
+                                                        expected_updated=updated)
+                        return self.send_json({"mods": store.list()})
+                    finally:
+                        with sup.lock:
+                            sup.activity = "idle"
                 with sup.lock:
-                    if sup.status().get("running") or not instance_exe_path(inst["id"]).is_file():
+                    if sup.status().get("running") or sup.activity != "idle" or not instance_exe_path(inst["id"]).is_file():
                         raise ValueError("Install and stop the Bellwright server before changing mods.")
                     store = bellwright_mods.ModStore(inst["path"])
                     if upload:
                         store.install(self.rfile, int(self.headers.get("Content-Length", "0")))
-                    elif workshop_source is not None:
-                        with STEAMCMD_LOCK:
-                            store.install_workshop(workshop_source)
                     elif route.endswith("/enable"):
                         if not isinstance(body.get("enabled"), bool):
                             raise ValueError("Select Enable or Disable for this mod.")
@@ -4842,7 +5007,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if inst["id"] != body.get("instance_id"):
                     raise FileNotFoundError("Choose the Bellwright server to save.")
                 return self.send_json({"save_status": supervisor(inst["id"]).save_world()})
-            if route in {"/api/server/message", "/api/server/cancel-restart", "/api/server/delay-restart"}:
+            if route in {"/api/server/message", "/api/server/cancel-restart", "/api/server/delay-restart", "/api/server/restart-now"}:
                 if not self.require_perm("control"):
                     return
                 body = self.json_body(max_bytes=4096)
@@ -4856,6 +5021,9 @@ class Handler(SimpleHTTPRequestHandler):
                         raise ValueError("Enter a server message of up to 240 characters.")
                     result = sup.admin_command("broadcast", {"message": message.strip()})
                     return self.send_json({"ok": True, "players": result.get("players", 0)})
+                if route.endswith("/restart-now"):
+                    sup.restart_now(update_first=bool(body.get("update", False)))
+                    return self.send_json({"ok": True})
                 sup.change_pending_restart(cancel=route.endswith("/cancel-restart"))
                 return self.send_json({"ok": True})
             if route == "/api/server/start":
@@ -4894,7 +5062,10 @@ class Handler(SimpleHTTPRequestHandler):
                     return
                 body = self.json_body()
                 inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
-                run_update(inst["id"])
+                with supervisor(inst["id"]).lock:
+                    if supervisor(inst["id"]).activity != "idle":
+                        raise RuntimeError("Wait for the current server operation to finish.")
+                    run_update(inst["id"])
                 return self.send_json({"ok": True})
             if route == "/api/config/server":
                 if not self.require_perm("settings"):

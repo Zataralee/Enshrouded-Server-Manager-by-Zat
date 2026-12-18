@@ -208,6 +208,96 @@ class ServerUpdateFallbackTests(unittest.TestCase):
         self.assertIsNone(manager.get_instance(self.instance_id)["bellwright_deferred_restart"])
         self.assertEqual("Restart complete.", supervisor.operation_message)
 
+    def test_restart_now_interrupts_warning_and_confirms_save_before_stop(self):
+        settings = manager.bellwright_warning_settings({})
+        settings["restart_seconds"] = 300
+        manager.update_instance_metadata(self.instance_id, game="bellwright", pid=4321,
+                                         desired_running=True, bellwright_warnings=settings,
+                                         bellwright_admin_channel={"port": 12345, "secret": "test"})
+        supervisor = manager.ServerSupervisor(self.instance_id)
+        announced = threading.Event()
+        calls = []
+        def command(channel, name, args=None):
+            calls.append(name)
+            if name == "countdown":
+                announced.set()
+            return {"players": 1}
+        with mock.patch.object(manager, "process_is_running", return_value=True), \
+                mock.patch.object(manager.bellwright_admin, "command", side_effect=command), \
+                mock.patch.object(manager.bellwright_admin, "save_world", side_effect=lambda c: calls.append("save") or True), \
+                mock.patch.object(manager, "stop_process_tree", side_effect=lambda *a, **k: calls.append("stop")), \
+                mock.patch.object(supervisor, "start", side_effect=lambda **k: calls.append("start")):
+            supervisor.queue_operation(restarting=True)
+            self.assertTrue(announced.wait(3))
+            supervisor.restart_now()
+            worker = supervisor.operation_thread
+            if worker:
+                worker.join(3)
+            self.assertFalse(supervisor.operation_thread)
+        self.assertEqual(["countdown", "countdown_cancel", "save", "stop", "start"], calls)
+
+    def test_restart_now_resumes_delayed_restart_without_countdown(self):
+        manager.update_instance_metadata(self.instance_id, game="bellwright", pid=4321,
+                                         desired_running=True, bellwright_deferred_restart={"at": time.time()+1800, "update_first": True},
+                                         bellwright_admin_channel={"port": 12345, "secret": "test"})
+        supervisor = manager.ServerSupervisor(self.instance_id)
+        with mock.patch.object(manager, "process_is_running", return_value=True), \
+                mock.patch.object(manager.bellwright_admin, "command") as command, \
+                mock.patch.object(manager.bellwright_admin, "save_world", return_value=True) as save, \
+                mock.patch.object(manager, "stop_process_tree") as stop, \
+                mock.patch.object(supervisor, "start") as start:
+            supervisor.restart_now()
+            worker = supervisor.operation_thread
+            if worker:
+                worker.join(3)
+            command.assert_not_called()
+            save.assert_called_once()
+            stop.assert_called_once()
+            start.assert_called_once_with(update_first=True)
+        self.assertIsNone(manager.get_instance(self.instance_id)["bellwright_deferred_restart"])
+
+    def test_workshop_update_blocks_bellwright_launch_until_confirmed(self):
+        manager.update_instance_metadata(self.instance_id, game="bellwright")
+        exe = manager.instance_exe_path(self.instance_id)
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"test executable")
+        store = manager.bellwright_mods.ModStore(self.server_dir)
+        source = self.temp_path / "workshop"
+        source.mkdir()
+        (source / "modinfo.json").write_text('{"folderName":"Example","title":"Example Mod","steamId":123}', encoding="utf-8")
+        (source / "Example.pak").write_bytes(b"old")
+        store.install_workshop(source, "123", 10)
+        store.set_enabled("Example", True)
+        (source / "Example.pak").write_bytes(b"new")
+        supervisor = manager.ServerSupervisor(self.instance_id)
+
+        with mock.patch.object(manager, "bellwright_workshop_details", return_value={"123":20}), \
+                mock.patch.object(manager, "download_bellwright_workshop_mod", side_effect=RuntimeError("Steam unavailable")), \
+                mock.patch.object(manager.subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(RuntimeError, "Server start cancelled"):
+                supervisor.start()
+            launch.assert_not_called()
+            self.assertFalse(manager.get_instance(self.instance_id)["desired_running"])
+            self.assertEqual(10, store.list()[0]["workshop_updated"])
+
+        with mock.patch.object(manager, "bellwright_workshop_details", return_value={"123":20}), \
+                mock.patch.object(manager, "validate_instance_can_start"), \
+                mock.patch.object(manager, "bellwright_command", return_value=[str(exe)]), \
+                mock.patch.object(manager, "notify_webhook_event"), \
+                mock.patch.object(manager.time, "sleep"), \
+                mock.patch.object(manager.subprocess, "Popen", return_value=FakeProcess()) as launch:
+            def download(inst, link, apply, expected_updated):
+                launch.assert_not_called()
+                self.assertEqual("updating_mods", supervisor.status()["activity"])
+                self.assertIn("Example Mod", supervisor.status()["mod_update_message"])
+                return apply(source)
+            with mock.patch.object(manager, "download_bellwright_workshop_mod", side_effect=download) as download_call:
+                supervisor.start()
+                download_call.assert_called_once()
+            launch.assert_called_once()
+            self.assertEqual(20, store.list()[0]["workshop_updated"])
+            self.assertEqual(b"new", (store.active / "Example" / "Example.pak").read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

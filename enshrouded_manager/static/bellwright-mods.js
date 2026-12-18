@@ -4,6 +4,8 @@
   const status = document.querySelector("#bellwrightModStatus");
   const upload = document.querySelector("#bellwrightModUpload");
   const workshop = document.querySelector("#bellwrightModWorkshop");
+  const checkUpdates = document.querySelector("#bellwrightModCheckUpdates");
+  const startupStatus = document.querySelector("#bellwrightModStartupStatus");
   const editor = document.querySelector("#bellwrightModConfig");
   const file = editor.elements.file;
   const content = editor.elements.content;
@@ -13,16 +15,20 @@
   let busy = false;
   let editorReady = false;
   let refreshNumber = 0;
+  let updateResults = {};
+  let checking = false;
+  let renderedMods = [];
 
   const visible = () => section.classList.contains("active") && !section.classList.contains("hidden");
   const current = () => visible() && selectedInstanceId() === selected;
-  const canEdit = () => current() && !!selected && !!selectedInstance().installed && !state.server?.running;
+  const canEdit = () => current() && !!selected && !!selectedInstance().installed && !state.server?.running && state.server?.activity === "idle" && !state.server?.operation_pending;
   const query = (id, args = {}) => new URLSearchParams({instance_id: id, ...args});
 
   function updateButtons() {
     const disabled = busy || !canEdit();
     upload.querySelector("button").disabled = disabled;
     workshop.querySelector("button").disabled = disabled;
+    checkUpdates.disabled = checking || busy || !current() || !selectedInstance().installed;
     editor.querySelector("button[type=submit]").disabled = disabled || !editorReady;
     list.querySelectorAll("button[data-changes-mod]").forEach(button => { button.disabled = disabled; });
   }
@@ -55,6 +61,7 @@
   }
 
   function render(mods) {
+    renderedMods = mods;
     list.replaceChildren();
     if (!mods.length) list.textContent = "No Bellwright mods installed.";
     for (const mod of mods) {
@@ -64,6 +71,21 @@
       title.textContent = mod.name || mod.id;
       const detail = document.createElement("p");
       detail.textContent = mod.enabled ? "Enabled" : "Disabled";
+      if (mod.workshop_id) {
+        const result = updateResults[mod.id];
+        const latest = result?.latest;
+        const updateText = !result ? "Workshop · Update check available"
+          : !latest ? "Workshop · Could not verify latest version"
+          : mod.workshop_updated === latest ? "Workshop · Up to date"
+          : mod.workshop_updated ? "Workshop · Update available"
+          : "Workshop · Installed version needs verification";
+        detail.textContent += ` · ${updateText}`;
+        if (mod.workshop_installed_at) {
+          detail.textContent += ` · Installed ${new Date(mod.workshop_installed_at * 1000).toLocaleString()}`;
+        }
+      } else {
+        detail.textContent += " · Manual package";
+      }
       const actions = document.createElement("div");
       actions.className = "actions";
       const toggle = document.createElement("button");
@@ -106,8 +128,11 @@
       list.replaceChildren();
       selected = instance;
       status.textContent = "";
+      updateResults = {};
+      renderedMods = [];
     }
     if (!current()) return;
+    startupStatus.textContent = state.server?.mod_update_message || "";
     updateButtons();
     if (busy) return;
     const request = ++refreshNumber;
@@ -118,6 +143,34 @@
       if (current() && selected === instance) status.textContent = error.message;
     }
   }
+
+  checkUpdates.addEventListener("click", async () => {
+    if (checking || !current()) return;
+    const instance = selected;
+    checking = true;
+    updateButtons();
+    status.textContent = "Checking Steam Workshop for updates…";
+    try {
+      const result = await api(`${endpoint}/updates?${query(instance)}`);
+      if (current() && selected === instance) {
+        updateResults = result.updates;
+        render(renderedMods);
+        const count = renderedMods.filter(mod => {
+          const current = updateResults[mod.id];
+          return current?.latest && current.latest !== mod.workshop_updated;
+        }).length;
+        const unavailable = Object.values(updateResults).filter(item => item.status === "unavailable").length;
+        status.textContent = `${count} Workshop mod(s) need an update or verification.` +
+          (unavailable ? ` ${unavailable} could not be checked.` : "") +
+          (count ? " Enabled mods will be updated before the next start." : "");
+      }
+    } catch (error) {
+      if (current() && selected === instance) status.textContent = error.message;
+    } finally {
+      checking = false;
+      updateButtons();
+    }
+  });
 
   async function mutate(route, body, zip = false) {
     if (busy || !canEdit()) return;
