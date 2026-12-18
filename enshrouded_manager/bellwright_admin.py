@@ -12,7 +12,7 @@ def new_channel():
         return {"port": listener.getsockname()[1], "secret": secrets.token_hex(32)}
 
 
-def save_world(channel):
+def command(channel, name, args=None):
     with socket.create_connection(("127.0.0.1", channel["port"]), timeout=3) as connection:
         with connection.makefile("rb") as stream:
             deadline = time.monotonic() + 45
@@ -31,10 +31,16 @@ def save_world(channel):
             hello = receive()
             if hello.get("hello") is not True or hello.get("protocol") != 1:
                 raise ValueError("Unsupported Bellwright admin protocol")
-            connection.sendall(b'{"id":1,"cmd":"saveworld","args":{}}\n')
+            request = {"id": 1, "cmd": name, "args": args or {}}
+            connection.sendall(json.dumps(request).encode() + b"\n")
             while time.monotonic() < deadline:
                 reply = receive()
                 if reply.get("id") == 1:
                     result = reply.get("result")
-                    return reply.get("ok") is True and isinstance(result, dict) and result.get("saved") is True
-            raise TimeoutError("Bellwright save confirmation timed out")
+                    return result if reply.get("ok") is True and isinstance(result, dict) else None
+            raise TimeoutError("Bellwright admin command timed out")
+
+
+def save_world(channel):
+    result = command(channel, "saveworld")
+    return result is not None and result.get("saved") is True

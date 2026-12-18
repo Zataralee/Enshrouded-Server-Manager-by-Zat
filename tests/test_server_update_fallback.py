@@ -1,5 +1,7 @@
 import importlib.util
 import subprocess
+import threading
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,6 +39,9 @@ class ServerUpdateFallbackTests(unittest.TestCase):
         cfg["selected_instance_id"] = instance["id"]
         manager.save_json(manager.MANAGER_CONFIG, cfg)
         self.instance_id = instance["id"]
+        warnings = manager.bellwright_warning_settings(instance)
+        warnings.update(restart_seconds=0, shutdown_seconds=0)
+        manager.update_instance_metadata(self.instance_id, bellwright_warnings=warnings)
 
     def tearDown(self):
         manager.DATA_DIR, manager.MANAGER_CONFIG, manager.MANAGER_LOG = self.original_paths
@@ -135,11 +140,73 @@ class ServerUpdateFallbackTests(unittest.TestCase):
                 mock.patch.object(manager.bellwright_admin, "save_world", return_value=False) as save, \
                 mock.patch.object(manager, "stop_process_tree") as stop:
             manager.scheduled_restart_check(self.instance_id)
+            worker = supervisor.operation_thread
+            if worker:
+                worker.join(timeout=5)
             manager.scheduled_restart_check(self.instance_id)
         save.assert_called_once()
         stop.assert_not_called()
         self.assertTrue(manager.get_instance(self.instance_id)["desired_running"])
-        self.assertIn("Scheduled restart failed", manager.MANAGER_LOG.read_text())
+        self.assertIn("Operation cancelled", manager.MANAGER_LOG.read_text())
+
+    def test_bellwright_restart_delay_persists_and_cancel_keeps_server_running(self):
+        settings = manager.bellwright_warning_settings({})
+        settings["restart_seconds"] = 30
+        manager.update_instance_metadata(self.instance_id, game="bellwright", pid=4321,
+                                         desired_running=True, bellwright_warnings=settings,
+                                         bellwright_admin_channel={"port": 12345, "secret": "test"})
+        supervisor = manager.ServerSupervisor(self.instance_id)
+        warned = threading.Event()
+        def command(channel, name, args=None):
+            if name == "countdown":
+                warned.set()
+            return {"players": 1}
+        with mock.patch.object(manager, "process_is_running", return_value=True), \
+                mock.patch.object(manager.bellwright_admin, "command", side_effect=command), \
+                mock.patch.object(manager, "stop_process_tree") as stop:
+            supervisor.queue_operation(restarting=True)
+            try:
+                self.assertTrue(warned.wait(3))
+                supervisor.change_pending_restart()
+                supervisor.change_pending_restart()
+                worker = supervisor.operation_thread
+                if worker:
+                    worker.join(3)
+                self.assertIsNone(supervisor.operation_thread)
+                deferred = manager.get_instance(self.instance_id)["bellwright_deferred_restart"]
+                self.assertGreater(deferred["at"] - time.time(), 3600)
+                reattached = manager.ServerSupervisor(self.instance_id)
+                self.assertTrue(reattached.status()["restart_controls_enabled"])
+                self.assertGreater(reattached.status()["warning_remaining"], 3600)
+                self.assertEqual(0, manager.ACTIVE_OPERATIONS)
+                reattached.change_pending_restart(cancel=True)
+                self.assertFalse(reattached.status()["operation_pending"])
+                self.assertTrue(manager.get_instance(self.instance_id)["desired_running"])
+                stop.assert_not_called()
+            finally:
+                if supervisor.operation_thread:
+                    supervisor.change_pending_restart(cancel=True)
+                    supervisor.operation_thread.join(3)
+
+    def test_due_deferred_restart_resumes_without_requiring_original_manager(self):
+        manager.update_instance_metadata(self.instance_id, game="bellwright", pid=4321, desired_running=True,
+                                         bellwright_admin_channel={"port": 12345, "secret": "test"},
+                                         bellwright_deferred_restart={"at": time.time() - 2, "update_first": True})
+        supervisor = manager.ServerSupervisor(self.instance_id)
+        with mock.patch.object(manager, "supervisor", return_value=supervisor), \
+                mock.patch.object(manager, "process_is_running", return_value=True), \
+                mock.patch.object(manager.bellwright_admin, "save_world", return_value=True) as save, \
+                mock.patch.object(manager, "stop_process_tree") as stop, \
+                mock.patch.object(supervisor, "start") as start:
+            manager.scheduled_restart_check(self.instance_id)
+            worker = supervisor.operation_thread
+            if worker:
+                worker.join(3)
+            save.assert_called_once()
+            stop.assert_called_once()
+            start.assert_called_once_with(update_first=True)
+        self.assertIsNone(manager.get_instance(self.instance_id)["bellwright_deferred_restart"])
+        self.assertEqual("Restart complete.", supervisor.operation_message)
 
 
 if __name__ == "__main__":

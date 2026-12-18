@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import io
 import json
+import math
 import os
 import secrets
 import shutil
@@ -27,9 +28,17 @@ from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlparse
 
 
-APP_VERSION = "0.9.7.9a"
+APP_VERSION = "0.9.8.0a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.8.0a",
+        "date": "2026-12-18",
+        "changes": [
+            "Added configurable in-game Bellwright restart and shutdown warnings and dashboard server messages.",
+            "Added Cancel Restart and Delay Restart; each delay adds 30 minutes and survives a manager restart.",
+        ],
+    },
     {
         "version": "0.9.7.9a",
         "date": "2026-12-18",
@@ -629,6 +638,30 @@ def default_instance(name, path):
     }
 
 
+def bellwright_warning_settings(inst):
+    return inst.get("bellwright_warnings") or {
+        "restart_seconds": 60, "shutdown_seconds": 60,
+        "restart_message": "Server restart soon. Please find a safe place.",
+        "shutdown_message": "Server shutdown soon. Please find a safe place.",
+    }
+
+
+def validated_warning_settings(value):
+    if not isinstance(value, dict):
+        raise ValueError("Choose Bellwright warning settings.")
+    result = {}
+    for action in ("restart", "shutdown"):
+        seconds = value.get(f"{action}_seconds")
+        message = value.get(f"{action}_message")
+        if type(seconds) is not int or not 0 <= seconds <= 300:
+            raise ValueError("Warning time must be between 0 and 300 seconds.")
+        if not isinstance(message, str) or not message.strip() or len(message) > 240:
+            raise ValueError("Enter a warning message of up to 240 characters.")
+        result[f"{action}_seconds"] = seconds
+        result[f"{action}_message"] = message.strip()
+    return result
+
+
 def default_user(username, password, role="user", permissions=None, assigned_instance_ids=None, must_change_password=True):
     salt = secrets.token_hex(16)
     permissions = list(permissions or [])
@@ -845,6 +878,10 @@ def stop_process_tree(pid, timeout=8):
     return 1
 
 
+class RestartDeferred(Exception):
+    pass
+
+
 class ServerSupervisor:
     def __init__(self, instance_id):
         self.instance_id = instance_id
@@ -856,6 +893,14 @@ class ServerSupervisor:
         self.activity = "idle"
         self.last_scheduled_key = ""
         self.save_status = ""
+        self.operation_thread = None
+        self.operation_message = ""
+        self.warning_deadline = 0
+        self.restart_controls_enabled = False
+        self.restart_cancelled = False
+        self.restart_delay = 0
+        self.restart_update_first = False
+        self.warning_changed = threading.Condition(self.lock)
 
     def status(self):
         with self.lock:
@@ -868,10 +913,18 @@ class ServerSupervisor:
             desired_running = bool(inst.get("desired_running", False))
             save_facts = {}
             if is_bellwright(inst):
+                deferred = inst.get("bellwright_deferred_restart")
                 save_facts = {
                     "last_save_at": bellwright_last_save(self.instance_id),
                     "save_available": bool(pid and inst.get("bellwright_admin_channel")),
                     "save_status": self.save_status,
+                    "operation_pending": bool(deferred) or self.operation_thread is not None or self.activity == "warning",
+                    "operation_active": self.operation_thread is not None or self.activity == "warning",
+                    "operation_message": ("Restart delayed." if deferred and self.operation_thread is None else self.operation_message),
+                    "warning_remaining": max(0, math.ceil(
+                        deferred["at"] - time.time() if deferred and self.operation_thread is None
+                        else self.warning_deadline - time.monotonic())),
+                    "restart_controls_enabled": self.restart_controls_enabled or bool(deferred and self.operation_thread is None),
                 }
             return {
                 **save_facts,
@@ -890,6 +943,8 @@ class ServerSupervisor:
 
     def save_world(self):
         with self.lock:
+            if self.operation_thread is not None and self.operation_thread is not threading.current_thread():
+                raise ValueError("Wait for the current server operation before saving.")
             inst = get_instance(self.instance_id)
             if not is_bellwright(inst):
                 raise ValueError("Save Now is available for Bellwright servers.")
@@ -912,8 +967,154 @@ class ServerSupervisor:
                 self.save_status = outcome
         return outcome
 
+    def admin_command(self, name, args=None):
+        inst = get_instance(self.instance_id)
+        if not is_bellwright(inst) or not self.status().get("save_available"):
+            raise RuntimeError("Start Bellwright from ESM-Z to enable in-game messages and warnings.")
+        try:
+            result = bellwright_admin.command(inst["bellwright_admin_channel"], name, args)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("Bellwright did not acknowledge the admin command.") from exc
+        if result is None:
+            raise RuntimeError("Bellwright rejected the admin command.")
+        return result
+
+    def queue_operation(self, restarting, update_first=False, scheduled_at=None):
+        global ACTIVE_OPERATIONS
+        with self.lock:
+            if self.operation_thread is not None or self.activity != "idle" or self.save_status == "saving":
+                raise RuntimeError("Another Bellwright server operation is already in progress.")
+            inst = get_instance(self.instance_id)
+            deferred = inst.get("bellwright_deferred_restart")
+            if deferred and (not restarting or scheduled_at != deferred["at"]):
+                raise RuntimeError("Cancel the pending restart before requesting another server operation.")
+            self.restart_cancelled = False
+            self.restart_delay = 0
+            self.restart_update_first = update_first
+            self.restart_controls_enabled = restarting and self.status()["running"]
+            def run():
+                global ACTIVE_OPERATIONS
+                try:
+                    if restarting:
+                        self.restart(update_first=update_first, scheduled_at=scheduled_at)
+                    else:
+                        self.stop()
+                    if inst.get("bellwright_deferred_restart"):
+                        update_instance_metadata(self.instance_id, bellwright_deferred_restart=None)
+                    self.operation_message = "Restart complete." if restarting else "Shutdown complete."
+                except RestartDeferred:
+                    self.operation_message = ("Restart delayed." if get_instance(self.instance_id).get("bellwright_deferred_restart")
+                                              else "Restart cancelled.")
+                except Exception as exc:
+                    update_instance_metadata(self.instance_id, bellwright_deferred_restart=None)
+                    self.operation_message = f"Operation cancelled: {exc}"
+                    write_log(f"{inst['name']}: {self.operation_message}")
+                finally:
+                    with self.lock:
+                        self.operation_thread = None
+                        self.warning_deadline = 0
+                        self.restart_controls_enabled = False
+                        self.restart_cancelled = False
+                        self.restart_delay = 0
+                    with OPERATIONS:
+                        ACTIVE_OPERATIONS -= 1
+            self.operation_message = "Preparing restart…" if restarting else "Preparing shutdown…"
+            self.operation_thread = threading.Thread(target=run, daemon=True)
+            with OPERATIONS:
+                if MAINTENANCE.is_set():
+                    self.operation_thread = None
+                    self.restart_controls_enabled = False
+                    raise RuntimeError("Wait for the manager update to finish.")
+                ACTIVE_OPERATIONS += 1
+            try:
+                self.operation_thread.start()
+            except Exception:
+                self.operation_thread = None
+                self.restart_controls_enabled = False
+                with OPERATIONS:
+                    ACTIVE_OPERATIONS -= 1
+                raise
+
+    def change_pending_restart(self, cancel=False):
+        with self.warning_changed:
+            inst = get_instance(self.instance_id)
+            deferred = inst.get("bellwright_deferred_restart")
+            if deferred and (self.operation_thread is None or not self.restart_controls_enabled):
+                if cancel:
+                    update_instance_metadata(self.instance_id, bellwright_deferred_restart=None)
+                    self.operation_message = "Restart cancelled."
+                    try:
+                        self.admin_command("broadcast", {"message": "Server restart cancelled."})
+                    except RuntimeError as exc:
+                        write_log(f"Restart cancelled for {inst['name']}; player notification failed: {exc}")
+                else:
+                    update_instance_metadata(self.instance_id, bellwright_deferred_restart={**deferred, "at": deferred["at"] + 1800})
+                return
+            if not self.restart_controls_enabled or self.restart_cancelled:
+                raise RuntimeError("There is no pending restart that can be changed.")
+            if cancel:
+                self.restart_cancelled = True
+                self.restart_controls_enabled = False
+                self.operation_message = "Cancelling restart…"
+            else:
+                self.restart_delay += 1800
+                if self.warning_deadline:
+                    self.warning_deadline += 1800
+                self.operation_message = "Restart delayed by 30 minutes."
+            self.warning_changed.notify_all()
+
+    def warn_players(self, inst, restarting, scheduled_at):
+        settings = bellwright_warning_settings(inst)
+        action = "restart" if restarting else "shutdown"
+        seconds = settings[f"{action}_seconds"]
+        until_schedule = max(0, scheduled_at - time.time()) if scheduled_at else 0
+        base_deadline = time.monotonic() + (until_schedule or seconds)
+        announced = False
+        while True:
+            with self.warning_changed:
+                deadline = base_deadline + (self.restart_delay if restarting else 0)
+                self.warning_deadline = deadline
+                remaining = max(0, deadline - time.monotonic())
+                cancelled = restarting and self.restart_cancelled
+                delayed = restarting and self.restart_delay > 0
+                if not cancelled and not delayed and remaining <= 0:
+                    self.restart_controls_enabled = False
+                    self.warning_deadline = 0
+                    if restarting and inst.get("bellwright_deferred_restart"):
+                        update_instance_metadata(self.instance_id, bellwright_deferred_restart=None)
+                    return
+            if cancelled or delayed:
+                if announced:
+                    self.admin_command("countdown_cancel")
+                    self.admin_command("broadcast", {"message": "Server restart cancelled." if cancelled else "Server restart delayed."})
+                with self.warning_changed:
+                    if self.restart_cancelled:
+                        raise RuntimeError("Restart cancelled by a dashboard user.")
+                    target = time.time() + max(0, base_deadline + self.restart_delay - time.monotonic())
+                    update_instance_metadata(self.instance_id, bellwright_deferred_restart={
+                        "at": target, "update_first": self.restart_update_first,
+                    })
+                    self.restart_controls_enabled = False
+                raise RestartDeferred()
+            if seconds and remaining <= seconds and not announced:
+                self.admin_command("countdown", {"seconds": max(1, math.ceil(remaining)),
+                                                 "message": settings[f"{action}_message"]})
+                announced = True
+                with self.warning_changed:
+                    self.operation_message = f"Players warned. {action.capitalize()} pending."
+                continue
+            with self.warning_changed:
+                if restarting and (self.restart_cancelled or deadline != base_deadline + self.restart_delay):
+                    continue
+                if not announced:
+                    self.operation_message = "Waiting for restart." if restarting else "Waiting for shutdown."
+                wait = remaining if announced or not seconds else max(0, remaining - seconds)
+                self.warning_changed.wait(timeout=wait)
+
     def start(self, update_first=False):
         with self.lock:
+            if self.operation_thread is not None and self.operation_thread is not threading.current_thread():
+                raise RuntimeError("Another Bellwright server operation is already in progress.")
             if self.process is not None and self.process.poll() is None:
                 return
             inst = get_instance(self.instance_id)
@@ -1023,9 +1224,37 @@ class ServerSupervisor:
                     )
                     raise RuntimeError(f"Dedicated server exited immediately with code {code} ({signed}).{hint}")
 
-    def stop(self):
+    def stop(self, restarting=False, scheduled_at=None):
+        warned_pid = None
+        with self.lock:
+            if self.operation_thread is not None and self.operation_thread is not threading.current_thread():
+                raise RuntimeError("Another Bellwright server operation is already in progress.")
+            inst = get_instance(self.instance_id)
+            if inst.get("bellwright_deferred_restart") and self.operation_thread is None:
+                raise RuntimeError("Cancel the pending restart before stopping this server.")
+            status = self.status()
+            if is_bellwright(inst) and status["running"]:
+                if self.activity != "idle" or self.save_status == "saving":
+                    raise RuntimeError("Another Bellwright server operation is already in progress.")
+                self.activity = "warning"
+                warned_pid = status["pid"]
+        if warned_pid:
+            try:
+                self.warn_players(inst, restarting, scheduled_at)
+            except Exception as exc:
+                with self.lock:
+                    self.activity = "idle"
+                    self.warning_deadline = 0
+                    if not isinstance(exc, RestartDeferred):
+                        self.operation_message = f"Operation cancelled: {exc}"
+                raise
         with self.lock:
             inst = get_instance(self.instance_id)
+            if warned_pid:
+                self.activity = "idle"
+                if self.status()["pid"] != warned_pid:
+                    raise RuntimeError("Bellwright changed processes during the warning. Operation cancelled.")
+                self.operation_message = "Confirming world save…"
             if self.activity == "stopping":
                 raise RuntimeError("A server shutdown is already in progress.")
             if is_bellwright(inst) and self.status()["running"]:
@@ -1036,10 +1265,12 @@ class ServerSupervisor:
                 except ValueError as exc:
                     self.save_status = "unconfirmed"
                     message = f"Shutdown cancelled for {inst['name']}: {exc}"
+                    self.operation_message = message
                     write_log(message)
                     raise RuntimeError(message) from exc
                 if result != "complete":
                     message = f"Shutdown cancelled for {inst['name']}: Bellwright did not confirm the world save."
+                    self.operation_message = message
                     write_log(message)
                     raise RuntimeError(message)
                 write_log(f"Confirmed Bellwright world save before stopping {inst['name']}")
@@ -1054,6 +1285,8 @@ class ServerSupervisor:
                     stop_process_tree(tracked_pid, timeout=timeout)
                 self.process = None
                 self.activity = "idle"
+                if self.operation_thread is None:
+                    self.operation_message = ""
                 update_instance_metadata(self.instance_id, pid=0, desired_running=False, last_stopped_at=now_iso())
                 return
         write_log(f"Stopping {inst['name']} by manager request")
@@ -1075,11 +1308,13 @@ class ServerSupervisor:
             self.last_exit_code = proc.returncode
             self.process = None
             self.activity = "idle"
+            if self.operation_thread is None:
+                self.operation_message = ""
             update_instance_metadata(self.instance_id, pid=0, desired_running=False, last_stopped_at=now_iso(), last_exit_code=proc.returncode)
             notify_webhook_event("server.stopped", self.instance_id, message=f"{get_instance(self.instance_id)['name']} stopped.")
 
-    def restart(self, update_first=False):
-        self.stop()
+    def restart(self, update_first=False, scheduled_at=None):
+        self.stop(restarting=True, scheduled_at=scheduled_at)
         self.start(update_first=update_first)
         update_instance_metadata(self.instance_id, last_restarted_at=now_iso())
         notify_webhook_event("server.restarted", self.instance_id, message=f"{get_instance(self.instance_id)['name']} restarted.")
@@ -2159,6 +2394,8 @@ def public_instance(inst):
     item["webhooks"] = webhooks
     item.pop("webhook", None)
     item["game"] = inst.get("game", "enshrouded")
+    if is_bellwright(inst):
+        item["bellwright_warnings"] = bellwright_warning_settings(inst)
     item["installed"] = instance_exe_path(inst["id"]).exists()
     item["config_exists"] = instance_config_path(inst["id"]).exists()
     item["query_port"] = instance_query_port(inst["id"])
@@ -2259,6 +2496,10 @@ def update_instance(instance_id, patch):
                 target[key] = patch[key]
         if "scheduled_backup_enabled" in patch:
             target["scheduled_backup_enabled"] = bool(patch["scheduled_backup_enabled"])
+        if "bellwright_warnings" in patch:
+            if not is_bellwright(target):
+                raise ValueError("Warnings are available for Bellwright servers.")
+            target["bellwright_warnings"] = validated_warning_settings(patch["bellwright_warnings"])
         if "backup_interval_minutes" in patch:
             target["backup_interval_minutes"] = clamp_backup_interval(patch["backup_interval_minutes"])
         if "path" in patch and patch["path"]:
@@ -2379,6 +2620,8 @@ def remove_instance(instance_id, delete_files=False):
 
 def remove_unmodded_instance(instance_id, delete_files=False):
     sup = SUPERVISORS.get(instance_id)
+    if sup and sup.status().get("operation_pending"):
+        raise RuntimeError("Wait for or cancel the pending server operation before removing this instance.")
     if sup and sup.status().get("running"):
         raise RuntimeError("Stop the server before removing this instance")
     path_to_delete = None
@@ -2808,7 +3051,7 @@ def save_server_config(server_config, instance_id=None, restart_if_running=False
         raise RuntimeError("Server is running. Confirm restart before saving config changes.")
     if was_running:
         write_log(f"Restarting {inst['name']} to apply config changes")
-        sup.stop()
+        sup.stop(restarting=True)
     save_json(instance_config_path(inst["id"]), server_config)
     write_log(f"Server config updated for {inst['name']}")
     if was_running:
@@ -4550,13 +4793,15 @@ class Handler(SimpleHTTPRequestHandler):
                 update_keys = set(body) - {"instance_id"}
                 if update_keys <= {"scheduled_backup_enabled", "backup_interval_minutes"}:
                     needed_permission = "backups"
-                elif update_keys <= {"scheduled_restarts"}:
+                elif update_keys <= {"scheduled_restarts", "bellwright_warnings"}:
                     needed_permission = "control"
                 else:
                     needed_permission = "settings"
                 if not self.require_perm(needed_permission):
                     return
                 inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
+                if "bellwright_warnings" in body and inst["id"] != body.get("instance_id"):
+                    raise PermissionError("Choose an assigned Bellwright server.")
                 if is_bellwright(inst) and body.get("path") and not is_admin(self.current_user()):
                     raise PermissionError("Only an administrator can change a Bellwright server folder.")
                 inst = update_instance(inst["id"], body)
@@ -4597,6 +4842,22 @@ class Handler(SimpleHTTPRequestHandler):
                 if inst["id"] != body.get("instance_id"):
                     raise FileNotFoundError("Choose the Bellwright server to save.")
                 return self.send_json({"save_status": supervisor(inst["id"]).save_world()})
+            if route in {"/api/server/message", "/api/server/cancel-restart", "/api/server/delay-restart"}:
+                if not self.require_perm("control"):
+                    return
+                body = self.json_body(max_bytes=4096)
+                inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
+                if inst["id"] != body.get("instance_id") or not is_bellwright(inst):
+                    raise PermissionError("Choose an assigned Bellwright server.")
+                sup = supervisor(inst["id"])
+                if route.endswith("/message"):
+                    message = body.get("message")
+                    if not isinstance(message, str) or not message.strip() or len(message) > 240:
+                        raise ValueError("Enter a server message of up to 240 characters.")
+                    result = sup.admin_command("broadcast", {"message": message.strip()})
+                    return self.send_json({"ok": True, "players": result.get("players", 0)})
+                sup.change_pending_restart(cancel=route.endswith("/cancel-restart"))
+                return self.send_json({"ok": True})
             if route == "/api/server/start":
                 if not self.require_perm("control"):
                     return
@@ -4609,14 +4870,24 @@ class Handler(SimpleHTTPRequestHandler):
                     return
                 body = self.json_body()
                 inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
-                supervisor(inst["id"]).stop()
+                if is_bellwright(inst):
+                    if inst["id"] != body.get("instance_id"):
+                        raise PermissionError("Choose an assigned Bellwright server.")
+                    supervisor(inst["id"]).queue_operation(restarting=False)
+                else:
+                    supervisor(inst["id"]).stop()
                 return self.send_json({"ok": True})
             if route == "/api/server/restart":
                 if not self.require_perm("control"):
                     return
                 body = self.json_body()
                 inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
-                supervisor(inst["id"]).restart(update_first=bool(body.get("update", False)))
+                if is_bellwright(inst):
+                    if inst["id"] != body.get("instance_id"):
+                        raise PermissionError("Choose an assigned Bellwright server.")
+                    supervisor(inst["id"]).queue_operation(restarting=True, update_first=bool(body.get("update", False)))
+                else:
+                    supervisor(inst["id"]).restart(update_first=bool(body.get("update", False)))
                 return self.send_json({"ok": True})
             if route == "/api/server/update":
                 if not self.require_perm("control"):
@@ -4818,6 +5089,39 @@ def scheduled_restart_check(instance_id):
     key = now.strftime("%Y-%m-%d %H:%M")
     hhmm = now.strftime("%H:%M")
     sup = supervisor(instance_id)
+    if is_bellwright(inst):
+        seconds = bellwright_warning_settings(inst)["restart_seconds"]
+        deferred = inst.get("bellwright_deferred_restart")
+        if deferred:
+            if sup.operation_thread is None and deferred["at"] - time.time() <= seconds:
+                try:
+                    sup.queue_operation(restarting=True, update_first=deferred.get("update_first", False),
+                                        scheduled_at=deferred["at"])
+                except RuntimeError as exc:
+                    write_log(f"Deferred restart waiting for {inst['name']}: {exc}")
+            return
+        for schedule in schedules:
+            try:
+                target = dt.datetime.combine(now.date(), dt.datetime.strptime(schedule, "%H:%M").time())
+            except ValueError:
+                continue
+            if target < now - dt.timedelta(minutes=1):
+                target += dt.timedelta(days=1)
+            remaining = (target - now).total_seconds()
+            key = target.strftime("%Y-%m-%d %H:%M")
+            if -60 < remaining <= seconds and key != sup.last_scheduled_key and key != inst.get("bellwright_last_scheduled_key"):
+                if remaining > 0 and not sup.status()["running"]:
+                    continue
+                sup.last_scheduled_key = key
+                update_instance_metadata(instance_id, bellwright_last_scheduled_key=key)
+                write_log(f"Scheduled restart triggered for {inst['name']} at {schedule}")
+                try:
+                    sup.queue_operation(restarting=True, update_first=inst.get("update_before_start", False),
+                                        scheduled_at=target.timestamp())
+                except RuntimeError as exc:
+                    write_log(f"Scheduled restart failed for {inst['name']}: {exc}")
+                return
+        return
     if hhmm in schedules and sup.last_scheduled_key != key:
         sup.last_scheduled_key = key
         write_log(f"Scheduled restart triggered for {inst['name']} at {hhmm}")

@@ -97,6 +97,13 @@
           <label class="check" data-permission="control"><input id="updateAction" type="checkbox"> Always run update check before start/restart</label>
           <dl id="serverFacts"></dl>
           <p id="bellwrightSaveStatus" class="hidden" role="status"></p>
+          <div id="bellwrightRestartControls" class="hidden" data-bellwright-only data-permission="control">
+            <div class="actions">
+              <button type="button" data-action="cancelBellwrightRestart" disabled>Cancel Restart</button>
+              <button type="button" data-action="delayBellwrightRestart" disabled>Delay Restart (+30 min)</button>
+            </div>
+            <p id="bellwrightOperationStatus" role="status" aria-live="polite"></p>
+          </div>
         </div>
         <div class="panel">
           <h2>Scheduled Restarts</h2>
@@ -106,6 +113,20 @@
           </div>
           <div id="scheduleList" class="chips"></div>
         </div>
+        <form id="bellwrightMessageForm" class="panel form-grid hidden" data-bellwright-only data-permission="control">
+          <h2 class="wide-field">Server Message</h2>
+          <label class="wide-field">Message <textarea name="message" rows="3" maxlength="240" required></textarea></label>
+          <div class="actions wide-field"><button type="submit">Send Message</button></div>
+        </form>
+        <form id="bellwrightWarningsForm" class="panel form-grid hidden" data-bellwright-only data-permission="control">
+          <h2 class="wide-field">Restart and Shutdown Warnings</h2>
+          <label>Restart warning (seconds) <input name="restart_seconds" type="number" min="0" max="300" required></label>
+          <label>Shutdown warning (seconds) <input name="shutdown_seconds" type="number" min="0" max="300" required></label>
+          <label class="wide-field">Restart message <input name="restart_message" maxlength="240" required></label>
+          <label class="wide-field">Shutdown message <input name="shutdown_message" maxlength="240" required></label>
+          <small class="wide-field">Set the time to 0 to disable that warning. Restart settings apply to both manual and scheduled restarts.</small>
+          <div class="actions wide-field"><button type="submit">Save Warnings</button></div>
+        </form>
       </div>
     </section>
 
@@ -571,7 +592,7 @@
     <button id="closeUpdateProgress" type="button" hidden>Close</button>
   </dialog>
   <script src="/logs.js?v=20261106-downloads"></script>
-  <script src="/app.js?v=20261216-bellwright-file-permissions"></script>
+  <script src="/app.js?v=20261218-bellwright-warnings"></script>
   <script src="/mods.js?v=20261215-game-labels"></script>
   <script src="/bellwright-mods.js?v=20261216-village-pact"></script>
   <script src="/bellwright-files.js?v=20261217-file-selection"></script>

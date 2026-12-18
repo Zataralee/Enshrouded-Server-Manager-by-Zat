@@ -24,6 +24,8 @@ let discoveredSaves = [];
 let uploadedSaveFiles = [];
 let uploadedSaveWorlds = [];
 const pendingBellwrightSaves = new Set();
+let warningFormInstance = "";
+let warningFormDirty = false;
 const permissions = ["setup", "control", "settings", "accounts", "mods", "logs", "saves", "backups", "files"];
 const permissionLabel = permission => permission === "files" ? "Files (Bellwright)" : permission;
 
@@ -272,7 +274,7 @@ function renderStatus() {
   const saving = pendingBellwrightSaves.has(inst.id) || s.save_status === "saving";
   const saveButton = document.querySelector('[data-action="bellwrightSave"]');
   saveButton.classList.toggle("hidden", !bellwright || !can("control"));
-  saveButton.disabled = !s.save_available || saving;
+  saveButton.disabled = !s.save_available || saving || !!s.operation_active;
   saveButton.textContent = saving ? "Saving…" : "Save Now";
   const saveStatus = document.querySelector("#bellwrightSaveStatus");
   const saveMessages = {
@@ -283,6 +285,28 @@ function renderStatus() {
   saveStatus.textContent = saving ? "Saving world…" : (saveMessages[s.save_status]
     || (s.running && !s.save_available ? "Save Now will be available after the next server restart from ESM-Z." : ""));
   saveStatus.classList.toggle("hidden", !bellwright || !can("control") || !saveStatus.textContent);
+  const warningForm = document.querySelector("#bellwrightWarningsForm");
+  const messageForm = document.querySelector("#bellwrightMessageForm");
+  if (warningFormInstance !== inst.id) {
+    warningFormInstance = inst.id;
+    warningFormDirty = false;
+    messageForm.reset();
+  }
+  if (bellwright && !warningFormDirty) {
+    for (const [key, value] of Object.entries(inst.bellwright_warnings || {})) {
+      if (warningForm.elements[key]) warningForm.elements[key].value = value;
+    }
+  }
+  messageForm.querySelector('button[type="submit"]').disabled = !s.save_available;
+  for (const action of ["cancelBellwrightRestart", "delayBellwrightRestart"]) {
+    document.querySelector(`[data-action="${action}"]`).disabled = !s.restart_controls_enabled;
+  }
+  for (const action of ["start", "stop", "restart", "update"]) {
+    document.querySelector(`[data-action="${action}"]`).disabled = bellwright && !!s.operation_pending;
+  }
+  const remaining = s.warning_remaining || 0;
+  document.querySelector("#bellwrightOperationStatus").textContent = (s.operation_message || "") +
+    (remaining ? ` (${Math.floor(remaining / 60)}m ${remaining % 60}s remaining)` : "");
   const select = document.querySelector("#instanceSelect");
   if (document.activeElement !== select) {
     select.replaceChildren(...(state.instances || []).map(item =>
@@ -1530,6 +1554,12 @@ document.addEventListener("click", async event => {
     return;
   }
   try {
+    if (action === "cancelBellwrightRestart" || action === "delayBellwrightRestart") {
+      const endpoint = action === "cancelBellwrightRestart" ? "cancel-restart" : "delay-restart";
+      await api(`/api/server/${endpoint}`, {method: "POST", body: JSON.stringify({instance_id: selectedInstanceId()})});
+      await refresh();
+      return;
+    }
     if (action === "start") await api("/api/server/start", { method: "POST", body: JSON.stringify({ instance_id: selectedInstanceId(), update: document.querySelector("#updateAction").checked }) });
     if (action === "stop") await api("/api/server/stop", { method: "POST", body: JSON.stringify({ instance_id: selectedInstanceId() }) });
     if (action === "restart") await api("/api/server/restart", { method: "POST", body: JSON.stringify({ instance_id: selectedInstanceId(), update: document.querySelector("#updateAction").checked }) });
@@ -1601,7 +1631,11 @@ document.addEventListener("click", async event => {
       location.reload();
       return;
     }
-    toast("Done");
+    if (selectedInstance().game === "bellwright" && (action === "stop" || action === "restart")) {
+      toast(action === "restart" ? "Restart requested" : "Shutdown requested");
+    } else {
+      toast("Done");
+    }
     refresh();
   } catch (err) {
     toast(err.message);
@@ -1637,6 +1671,31 @@ document.querySelector("#rawConfig").addEventListener("input", () => {
 
 document.querySelector("#groups").addEventListener("input", () => {
   accountsDirty = true;
+});
+
+document.querySelector("#bellwrightWarningsForm").addEventListener("input", () => { warningFormDirty = true; });
+document.querySelector("#bellwrightWarningsForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const data = new FormData(event.target);
+  const settings = Object.fromEntries(data.entries());
+  settings.restart_seconds = Number(settings.restart_seconds);
+  settings.shutdown_seconds = Number(settings.shutdown_seconds);
+  try {
+    await api("/api/instances/update", {method: "POST", body: JSON.stringify({instance_id: selectedInstanceId(), bellwright_warnings: settings})});
+    warningFormDirty = false;
+    toast("Warning settings saved.");
+    await refresh();
+  } catch (error) { toast(error.message); }
+});
+document.querySelector("#bellwrightMessageForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.target;
+  const instanceId = selectedInstanceId();
+  try {
+    const result = await api("/api/server/message", {method: "POST", body: JSON.stringify({instance_id: instanceId, message: form.elements.message.value})});
+    if (selectedInstanceId() === instanceId) form.reset();
+    toast(`Message accepted for ${result.players} connected player(s).`);
+  } catch (error) { toast(error.message); }
 });
 
 document.querySelector("#groups").addEventListener("change", () => {
