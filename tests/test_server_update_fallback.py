@@ -89,6 +89,58 @@ class ServerUpdateFallbackTests(unittest.TestCase):
         self.assertEqual("", instance["last_update_warning"])
         self.assertTrue(instance["last_updated_at"])
 
+    def test_bellwright_tracked_process_stops_only_after_confirmed_save(self):
+        channel = {"port": 12345, "secret": "test"}
+        manager.update_instance_metadata(self.instance_id, game="bellwright", pid=4321,
+                                         desired_running=True, bellwright_admin_channel=channel)
+        supervisor = manager.ServerSupervisor(self.instance_id)
+        calls = []
+        with mock.patch.object(manager, "process_is_running", return_value=True), \
+                mock.patch.object(manager.bellwright_admin, "save_world", side_effect=lambda c: calls.append("save") or True), \
+                mock.patch.object(manager, "stop_process_tree", side_effect=lambda *a, **k: calls.append("stop")):
+            supervisor.stop()
+        self.assertEqual(["save", "stop"], calls)
+        self.assertEqual("complete", supervisor.save_status)
+        self.assertFalse(manager.get_instance(self.instance_id)["desired_running"])
+
+    def test_bellwright_failed_save_cancels_shutdown_and_restart(self):
+        channel = {"port": 12345, "secret": "test"}
+        supervisor = manager.ServerSupervisor(self.instance_id)
+        for secret, response in ((channel, False), (channel, OSError("disconnected")), (None, False)):
+            manager.update_instance_metadata(self.instance_id, game="bellwright", pid=4321,
+                                             desired_running=True, bellwright_admin_channel=secret)
+            with self.subTest(channel=secret is not None, response=response), \
+                    mock.patch.object(manager, "process_is_running", return_value=True), \
+                    mock.patch.object(manager.bellwright_admin, "save_world", return_value=False,
+                                      side_effect=response if isinstance(response, Exception) else None), \
+                    mock.patch.object(manager, "stop_process_tree") as stop, \
+                    mock.patch.object(supervisor, "start") as start:
+                for operation in (supervisor.stop, supervisor.restart):
+                    with self.assertRaisesRegex(RuntimeError, "Shutdown cancelled"):
+                        operation()
+                    stop.assert_not_called()
+                    start.assert_not_called()
+                    inst = manager.get_instance(self.instance_id)
+                    self.assertEqual(4321, inst["pid"])
+                    self.assertTrue(inst["desired_running"])
+                    self.assertEqual("idle", supervisor.activity)
+
+    def test_scheduled_restart_keeps_bellwright_running_when_save_is_rejected(self):
+        manager.update_instance_metadata(self.instance_id, game="bellwright", pid=4321,
+                                         desired_running=True, bellwright_admin_channel={"port": 12345, "secret": "test"},
+                                         scheduled_restarts=[manager.dt.datetime.now().strftime("%H:%M")])
+        supervisor = manager.ServerSupervisor(self.instance_id)
+        with mock.patch.object(manager, "supervisor", return_value=supervisor), \
+                mock.patch.object(manager, "process_is_running", return_value=True), \
+                mock.patch.object(manager.bellwright_admin, "save_world", return_value=False) as save, \
+                mock.patch.object(manager, "stop_process_tree") as stop:
+            manager.scheduled_restart_check(self.instance_id)
+            manager.scheduled_restart_check(self.instance_id)
+        save.assert_called_once()
+        stop.assert_not_called()
+        self.assertTrue(manager.get_instance(self.instance_id)["desired_running"])
+        self.assertIn("Scheduled restart failed", manager.MANAGER_LOG.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,9 +27,17 @@ from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlparse
 
 
-APP_VERSION = "0.9.7.8a"
+APP_VERSION = "0.9.7.9a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.7.9a",
+        "date": "2026-12-18",
+        "changes": [
+            "Require Bellwright to confirm a world save before a manual or scheduled restart or shutdown.",
+            "Cancel the operation and keep the server running if Bellwright cannot confirm the save.",
+        ],
+    },
     {
         "version": "0.9.7.8a",
         "date": "2026-12-17",
@@ -885,6 +893,8 @@ class ServerSupervisor:
             inst = get_instance(self.instance_id)
             if not is_bellwright(inst):
                 raise ValueError("Save Now is available for Bellwright servers.")
+            if self.activity != "idle":
+                raise ValueError("Wait for the current server operation before saving.")
             status = self.status()
             if not status["save_available"]:
                 raise ValueError("Start Bellwright from this version of ESM-Z to enable Save Now.")
@@ -1015,20 +1025,38 @@ class ServerSupervisor:
 
     def stop(self):
         with self.lock:
+            inst = get_instance(self.instance_id)
+            if self.activity == "stopping":
+                raise RuntimeError("A server shutdown is already in progress.")
+            if is_bellwright(inst) and self.status()["running"]:
+                if self.save_status == "saving":
+                    raise RuntimeError("A Bellwright save is already in progress. Shutdown cancelled; try again.")
+                try:
+                    result = self.save_world()
+                except ValueError as exc:
+                    self.save_status = "unconfirmed"
+                    message = f"Shutdown cancelled for {inst['name']}: {exc}"
+                    write_log(message)
+                    raise RuntimeError(message) from exc
+                if result != "complete":
+                    message = f"Shutdown cancelled for {inst['name']}: Bellwright did not confirm the world save."
+                    write_log(message)
+                    raise RuntimeError(message)
+                write_log(f"Confirmed Bellwright world save before stopping {inst['name']}")
             self.intentional_stop = True
             proc = self.process
             timeout = int(config().get("stop_timeout_seconds", 25))
-            inst = get_instance(self.instance_id)
             tracked_pid = int(inst.get("pid") or 0)
+            self.activity = "stopping"
             update_instance_metadata(self.instance_id, desired_running=False)
             if proc is None or proc.poll() is not None:
                 if tracked_pid and process_is_running(tracked_pid):
                     stop_process_tree(tracked_pid, timeout=timeout)
                 self.process = None
+                self.activity = "idle"
                 update_instance_metadata(self.instance_id, pid=0, desired_running=False, last_stopped_at=now_iso())
                 return
-            self.activity = "stopping"
-        write_log("Stopping Enshrouded server by manager request")
+        write_log(f"Stopping {inst['name']} by manager request")
         if os.name == "nt":
             stop_process_tree(proc.pid, timeout=timeout)
             try:
@@ -1040,7 +1068,7 @@ class ServerSupervisor:
                 proc.terminate()
                 proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                write_log("Stop timeout reached; killing Enshrouded server")
+                write_log(f"Stop timeout reached; killing {inst['name']}")
                 proc.kill()
                 proc.wait(timeout=10)
         with self.lock:
@@ -1057,8 +1085,8 @@ class ServerSupervisor:
         notify_webhook_event("server.restarted", self.instance_id, message=f"{get_instance(self.instance_id)['name']} restarted.")
 
     def monitor_once(self):
-        inst = get_instance(self.instance_id)
         with self.lock:
+            inst = get_instance(self.instance_id)
             proc = self.process
             desired_running = bool(inst.get("desired_running", False))
             if proc is None:
@@ -4793,7 +4821,10 @@ def scheduled_restart_check(instance_id):
     if hhmm in schedules and sup.last_scheduled_key != key:
         sup.last_scheduled_key = key
         write_log(f"Scheduled restart triggered for {inst['name']} at {hhmm}")
-        sup.restart(update_first=inst.get("update_before_start", False))
+        try:
+            sup.restart(update_first=inst.get("update_before_start", False))
+        except RuntimeError as exc:
+            write_log(f"Scheduled restart failed for {inst['name']}: {exc}")
 
 
 class ManagerHTTPServer(ThreadingHTTPServer):
