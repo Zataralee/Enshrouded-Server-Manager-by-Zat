@@ -368,6 +368,7 @@ function activateTab(tab, section = "") {
   }
   document.querySelector(`#${targetTab}`)?.classList.add("active");
   if (targetTab === "logs" && typeof logDownloads !== "undefined") logDownloads.open();
+  if (targetTab === "bellwrightWorldSettings") window.bellwrightWorldSettings?.refresh(true);
 }
 
 function renderAccess() {
@@ -1174,6 +1175,7 @@ async function refresh() {
   renderAccess();
   window.bellwrightMods?.refresh();
   window.bellwrightFiles?.refresh();
+  window.bellwrightWorldSettings?.refresh();
   renderInstances();
   renderNewInstallDefaults();
   renderInstallJobs();
@@ -2121,7 +2123,7 @@ async function pollInstallJob(jobId, button) {
 
 document.querySelector("#instanceSelect").addEventListener("change", async event => {
   if (!event.target.value) return;
-  if ((serverConfigDirty || accountsDirty) && !confirm("Discard unsaved config edits and switch instances?")) {
+  if ((serverConfigDirty || accountsDirty || window.bellwrightWorldSettings?.dirty()) && !confirm("Discard unsaved config edits and switch instances?")) {
     event.target.value = selectedInstanceId() || "";
     return;
   }

@@ -28,9 +28,17 @@ from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlparse
 
 
-APP_VERSION = "0.9.8.1a"
+APP_VERSION = "0.9.8.2a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.8.2a",
+        "date": "2026-12-19",
+        "changes": [
+            "Added live Bellwright World Settings with all native rules, defaults and permitted ranges.",
+            "Apply changes while Bellwright is running and confirm the world save without a restart.",
+        ],
+    },
     {
         "version": "0.9.8.1a",
         "date": "2026-12-18",
@@ -993,6 +1001,27 @@ class ServerSupervisor:
         if result is None:
             raise RuntimeError("Bellwright rejected the admin command.")
         return result
+
+    def world_settings(self, changes=None):
+        with self.lock:
+            if self.activity != "idle" or self.operation_thread is not None or self.save_status == "saving":
+                raise RuntimeError("Wait for the current server operation to finish.")
+            current = self.admin_command("settings_get")["settings"]
+            if changes is None:
+                return {"settings": current}
+            changes = bellwright_admin.validate_world_settings(current, changes)
+            if not changes:
+                return {"settings": current, "saved": True}
+            self.admin_command("settings_set", changes)
+            confirmed = self.admin_command("settings_get")["settings"]
+            by_name = {setting["name"]: setting["value"] for setting in confirmed}
+            if any(not math.isclose(by_name[name], value, rel_tol=1e-6)
+                   if type(value) in (int, float) and type(by_name.get(name)) in (int, float)
+                   else by_name.get(name) != value for name, value in changes.items()):
+                raise RuntimeError("Bellwright did not confirm all requested settings. Refresh to see current values.")
+            if not self.admin_command("saveworld").get("saved"):
+                raise RuntimeError("Settings are active, but the world save could not be confirmed. Try Save Now.")
+            return {"settings": confirmed, "saved": True}
 
     def queue_operation(self, restarting, update_first=False, scheduled_at=None, immediate=False):
         global ACTIVE_OPERATIONS
@@ -4612,6 +4641,14 @@ class Handler(SimpleHTTPRequestHandler):
                     if not self.require_admin():
                         return
                     return self.send_json(eml_updater().status())
+                if route.path == "/api/bellwright/world-settings":
+                    if not self.require_perm("settings"):
+                        return
+                    instance_id = parse_qs(route.query).get("instance_id", [None])[0]
+                    inst = get_instance_for_user(self.current_user(), instance_id)
+                    if inst["id"] != instance_id or not is_bellwright(inst):
+                        raise PermissionError("Select a Bellwright server to manage its world settings.")
+                    return self.send_json(supervisor(inst["id"]).world_settings())
                 if route.path in {"/api/bellwright/files", "/api/bellwright/files/download"}:
                     if not self.require_perm("files"):
                         return
@@ -5067,6 +5104,16 @@ class Handler(SimpleHTTPRequestHandler):
                         raise RuntimeError("Wait for the current server operation to finish.")
                     run_update(inst["id"])
                 return self.send_json({"ok": True})
+            if route == "/api/bellwright/world-settings":
+                if not self.require_perm("settings"):
+                    return
+                body = self.json_body()
+                inst = get_instance_for_user(self.current_user(), body.get("instance_id"))
+                if inst["id"] != body.get("instance_id") or not is_bellwright(inst):
+                    raise PermissionError("Select a Bellwright server to manage its world settings.")
+                if not isinstance(body.get("changes"), dict):
+                    raise ValueError("World settings must be an object.")
+                return self.send_json(supervisor(inst["id"]).world_settings(body["changes"]))
             if route == "/api/config/server":
                 if not self.require_perm("settings"):
                     return

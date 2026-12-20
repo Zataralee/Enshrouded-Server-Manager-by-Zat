@@ -58,6 +58,7 @@
       <div class="sub-nav-group hidden" data-subnav="server">
         <button data-tab="setup" data-parent-section="server" data-permission="setup">Setup & Instances</button>
         <button data-tab="settings" data-parent-section="server" data-permission="settings">Server Config</button>
+        <button class="hidden" data-tab="bellwrightWorldSettings" data-parent-section="server" data-permission="settings" data-bellwright-only>World Settings</button>
         <button data-tab="mods" data-parent-section="server" data-permission="mods" data-enshrouded-only>Mods (EML)</button>
         <button class="hidden" data-tab="bellwrightMods" data-parent-section="server" data-permission="mods" data-bellwright-only>Bellwright Mods</button>
         <button class="hidden" data-tab="bellwrightFiles" data-parent-section="server" data-bellwright-only data-permission="files">Files</button>
@@ -98,6 +99,7 @@
           <dl id="serverFacts"></dl>
           <p id="bellwrightSaveStatus" class="hidden" role="status"></p>
           <p id="bellwrightModUpdateStatus" class="hidden" role="status" aria-live="polite"></p>
+          <div class="actions hidden" data-bellwright-only data-permission="settings"><button type="button" id="openBellwrightWorldSettings">World Settings</button></div>
           <div id="bellwrightRestartControls" class="hidden" data-bellwright-only data-permission="control">
             <div class="actions">
               <button type="button" data-action="cancelBellwrightRestart" disabled>Cancel Restart</button>
@@ -130,6 +132,16 @@
           <div class="actions wide-field"><button type="submit">Save Warnings</button></div>
         </form>
       </div>
+    </section>
+
+    <section id="bellwrightWorldSettings" class="tab hidden" data-bellwright-only data-permission="settings">
+      <form class="panel" id="bellwrightWorldSettingsForm">
+        <h2>Bellwright World Settings</h2>
+        <p>Changes apply live and are saved with the world. Start the server to view and edit its current settings.</p>
+        <div id="bellwrightWorldSettingsFields"></div>
+        <div class="actions"><button type="button" id="bellwrightWorldSettingsRefresh">Refresh</button><button type="submit" disabled>Apply &amp; Save</button></div>
+        <p id="bellwrightWorldSettingsStatus" role="status" aria-live="polite"></p>
+      </form>
     </section>
 
     <section id="mods" class="tab hidden" data-enshrouded-only data-permission="mods">
@@ -596,7 +608,8 @@
     <button id="closeUpdateProgress" type="button" hidden>Close</button>
   </dialog>
   <script src="/logs.js?v=20261106-downloads"></script>
-  <script src="/app.js?v=20261218-bellwright-mod-updates"></script>
+  <script src="/app.js?v=20261219-world-settings"></script>
+  <script src="/bellwright-world-settings.js?v=20261219-world-settings"></script>
   <script src="/mods.js?v=20261215-game-labels"></script>
   <script src="/bellwright-mods.js?v=20261218-workshop-updates"></script>
   <script src="/bellwright-files.js?v=20261217-file-selection"></script>

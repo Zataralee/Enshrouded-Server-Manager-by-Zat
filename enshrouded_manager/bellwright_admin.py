@@ -44,3 +44,23 @@ def command(channel, name, args=None):
 def save_world(channel):
     result = command(channel, "saveworld")
     return result is not None and result.get("saved") is True
+
+
+def validate_world_settings(settings, changes):
+    if not isinstance(changes, dict):
+        raise ValueError("World settings must be an object.")
+    available = {setting["name"]: setting for setting in settings}
+    validated = {}
+    for name, value in changes.items():
+        setting = available.get(name)
+        if setting is None:
+            raise ValueError(f"Unknown world setting: {name}")
+        kind = setting["kind"]
+        valid = (kind == "bool" and isinstance(value, bool)
+                 or kind == "enum" and isinstance(value, str) and value in setting["options"]
+                 or kind == "number" and type(value) in (int, float)
+                 and setting["min"] <= value <= setting["max"])
+        if not valid:
+            raise ValueError(f"Invalid value for {setting['label']}.")
+        validated[name] = value
+    return validated

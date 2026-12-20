@@ -215,6 +215,15 @@ dd { margin: 0; }
 }
 .form-grid h2, .form-grid button, .form-note, .wide-field { grid-column: 1 / -1; }
 .form-grid.compact { margin-bottom: 14px; }
+#bellwrightWorldSettingsFields fieldset {
+  min-width: 0;
+  margin: 0 0 20px;
+  padding: 14px;
+  border: 1px solid var(--line, #424842);
+  border-radius: 6px;
+}
+#bellwrightWorldSettingsFields legend { font-weight: 600; padding: 0 6px; }
+#bellwrightWorldSettingsFields small { opacity: 0.8; }
 .form-note {
   margin: -4px 0 0;
   font-size: 13px;
