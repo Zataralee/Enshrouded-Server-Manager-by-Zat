@@ -28,9 +28,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlparse
 
 
-APP_VERSION = "0.9.8.2a"
+APP_VERSION = "0.9.8.3a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.8.3a",
+        "date": "2026-12-20",
+        "changes": [
+            "Added Bellwright Stop / Kill choices for a one-minute warned shutdown with a confirmed save or immediate process termination.",
+        ],
+    },
     {
         "version": "0.9.8.2a",
         "date": "2026-12-19",
@@ -1023,7 +1030,7 @@ class ServerSupervisor:
                 raise RuntimeError("Settings are active, but the world save could not be confirmed. Try Save Now.")
             return {"settings": confirmed, "saved": True}
 
-    def queue_operation(self, restarting, update_first=False, scheduled_at=None, immediate=False):
+    def queue_operation(self, restarting, update_first=False, scheduled_at=None, immediate=False, shutdown_seconds=None):
         global ACTIVE_OPERATIONS
         with self.lock:
             if self.operation_thread is not None or self.starting or self.activity != "idle" or self.save_status == "saving":
@@ -1043,7 +1050,7 @@ class ServerSupervisor:
                     if restarting:
                         self.restart(update_first=update_first, scheduled_at=scheduled_at)
                     else:
-                        self.stop()
+                        self.stop(shutdown_seconds=shutdown_seconds)
                     if inst.get("bellwright_deferred_restart"):
                         update_instance_metadata(self.instance_id, bellwright_deferred_restart=None)
                     self.operation_message = "Restart complete." if restarting else "Shutdown complete."
@@ -1134,10 +1141,10 @@ class ServerSupervisor:
                     update_instance_metadata(self.instance_id, bellwright_deferred_restart=deferred)
                 raise
 
-    def warn_players(self, inst, restarting, scheduled_at):
+    def warn_players(self, inst, restarting, scheduled_at, shutdown_seconds=None):
         settings = bellwright_warning_settings(inst)
         action = "restart" if restarting else "shutdown"
-        seconds = settings[f"{action}_seconds"]
+        seconds = settings[f"{action}_seconds"] if shutdown_seconds is None else shutdown_seconds
         until_schedule = max(0, scheduled_at - time.time()) if scheduled_at else 0
         base_deadline = time.monotonic() + (until_schedule or seconds)
         announced = False
@@ -1342,7 +1349,7 @@ class ServerSupervisor:
                     )
                     raise RuntimeError(f"Dedicated server exited immediately with code {code} ({signed}).{hint}")
 
-    def stop(self, restarting=False, scheduled_at=None):
+    def stop(self, restarting=False, scheduled_at=None, shutdown_seconds=None):
         warned_pid = None
         with self.lock:
             if self.operation_thread is not None and self.operation_thread is not threading.current_thread():
@@ -1360,7 +1367,7 @@ class ServerSupervisor:
                 warned_pid = status["pid"]
         if warned_pid:
             try:
-                self.warn_players(inst, restarting, scheduled_at)
+                self.warn_players(inst, restarting, scheduled_at, shutdown_seconds)
             except Exception as exc:
                 with self.lock:
                     self.activity = "idle"
@@ -1432,6 +1439,35 @@ class ServerSupervisor:
                 self.operation_message = ""
             update_instance_metadata(self.instance_id, pid=0, desired_running=False, last_stopped_at=now_iso(), last_exit_code=proc.returncode)
             notify_webhook_event("server.stopped", self.instance_id, message=f"{get_instance(self.instance_id)['name']} stopped.")
+
+    def hard_kill(self):
+        with self.lock:
+            if self.operation_thread is not None or self.starting or self.activity != "idle" or self.save_status == "saving":
+                raise RuntimeError("Wait for the current server operation to finish.")
+            inst = get_instance(self.instance_id)
+            if not is_bellwright(inst):
+                raise ValueError("Hard Kill Now is available for Bellwright servers.")
+            pid = self.status()["pid"]
+            self.intentional_stop = True
+            update_instance_metadata(self.instance_id, desired_running=False, bellwright_deferred_restart=None)
+            if pid:
+                write_log(f"Hard killing {inst['name']} without warning or saving")
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+                if self.process is not None:
+                    self.process.wait(timeout=10)
+                deadline = time.monotonic() + 10
+                while process_is_running(pid) and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                if process_is_running(pid):
+                    raise RuntimeError("Hard kill failed. The server process is still running.")
+            self.process = None
+            self.operation_message = "Server killed."
+            update_instance_metadata(self.instance_id, pid=0, last_stopped_at=now_iso())
+            notify_webhook_event("server.stopped", self.instance_id, message=f"{inst['name']} stopped.")
 
     def restart(self, update_first=False, scheduled_at=None):
         self.stop(restarting=True, scheduled_at=scheduled_at)
@@ -5078,7 +5114,13 @@ class Handler(SimpleHTTPRequestHandler):
                 if is_bellwright(inst):
                     if inst["id"] != body.get("instance_id"):
                         raise PermissionError("Choose an assigned Bellwright server.")
-                    supervisor(inst["id"]).queue_operation(restarting=False)
+                    mode = body.get("mode", "safe")
+                    if mode == "kill":
+                        supervisor(inst["id"]).hard_kill()
+                    elif mode == "safe":
+                        supervisor(inst["id"]).queue_operation(restarting=False, shutdown_seconds=60 if "mode" in body else None)
+                    else:
+                        raise ValueError("Unknown shutdown mode.")
                 else:
                     supervisor(inst["id"]).stop()
                 return self.send_json({"ok": True})

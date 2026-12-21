@@ -108,6 +108,25 @@ class ServerUpdateFallbackTests(unittest.TestCase):
         self.assertEqual("complete", supervisor.save_status)
         self.assertFalse(manager.get_instance(self.instance_id)["desired_running"])
 
+    def test_bellwright_hard_kill_skips_warning_and_save(self):
+        manager.update_instance_metadata(self.instance_id, game="bellwright", pid=4321,
+                                         desired_running=True)
+        supervisor = manager.ServerSupervisor(self.instance_id)
+        with mock.patch.object(manager.os, "name", "nt"), \
+                mock.patch.object(supervisor, "status", return_value={"pid": 4321}), \
+                mock.patch.object(manager, "process_is_running", return_value=False), \
+                mock.patch.object(manager.subprocess, "run") as kill, \
+                mock.patch.object(supervisor, "warn_players") as warn, \
+                mock.patch.object(supervisor, "save_world") as save:
+            supervisor.hard_kill()
+        kill.assert_called_once_with(["taskkill", "/PID", "4321", "/T", "/F"],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        warn.assert_not_called()
+        save.assert_not_called()
+        inst = manager.get_instance(self.instance_id)
+        self.assertFalse(inst["desired_running"])
+        self.assertEqual(0, inst["pid"])
+
     def test_bellwright_failed_save_cancels_shutdown_and_restart(self):
         channel = {"port": 12345, "secret": "test"}
         supervisor = manager.ServerSupervisor(self.instance_id)

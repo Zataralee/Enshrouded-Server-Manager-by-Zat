@@ -536,7 +536,7 @@ pre {
   main > section, header, nav, .sub-nav, .manager-update-banner { padding-left: 14px; padding-right: 14px; }
   dl, .update-facts { grid-template-columns: 1fr; }
 }
-dialog#managerUpdateProgress {
+dialog#managerUpdateProgress, dialog#serverStopDialog {
   width: min(460px, calc(100% - 32px));
   box-sizing: border-box;
   padding: 24px;
@@ -546,6 +546,11 @@ dialog#managerUpdateProgress {
   color: #f3f3ee;
   overflow-wrap: anywhere;
 }
-dialog#managerUpdateProgress::backdrop { background: #000a; }
+dialog#managerUpdateProgress::backdrop, dialog#serverStopDialog::backdrop { background: #000a; }
 #managerUpdateProgress h2 { margin-top: 0; font-size: 20px; }
 #managerUpdateProgress progress { width: 100%; accent-color: #d8b952; }
+
+#serverStopTitle { margin-top: 0; font-size: 20px; }
+.stop-options { display: grid; gap: 8px; }
+.stop-options p { margin: 0 0 12px; }
+.stop-options .kill-button { border-color: #c36e65; color: #ffd3cc; }

@@ -308,6 +308,7 @@ function renderStatus() {
   for (const action of ["start", "stop", "restart", "update"]) {
     document.querySelector(`[data-action="${action}"]`).disabled = bellwright && !!s.operation_pending;
   }
+  document.querySelector('[data-action="stop"]').textContent = bellwright ? "Stop / Kill" : "Stop";
   const remaining = s.warning_remaining || 0;
   document.querySelector("#bellwrightOperationStatus").textContent = (s.operation_message || "") +
     (remaining ? ` (${Math.floor(remaining / 60)}m ${remaining % 60}s remaining)` : "");
@@ -1576,7 +1577,24 @@ document.addEventListener("click", async event => {
       return;
     }
     if (action === "start") await api("/api/server/start", { method: "POST", body: JSON.stringify({ instance_id: selectedInstanceId(), update: document.querySelector("#updateAction").checked }) });
-    if (action === "stop") await api("/api/server/stop", { method: "POST", body: JSON.stringify({ instance_id: selectedInstanceId() }) });
+    if (action === "stop") {
+      const instanceId = selectedInstanceId();
+      if (selectedInstance().game === "bellwright") {
+        const dialog = document.querySelector("#serverStopDialog");
+        document.querySelector("#serverStopName").textContent = selectedInstance().name;
+        dialog.returnValue = "cancel";
+        const mode = await new Promise(resolve => {
+          dialog.addEventListener("close", () => resolve(dialog.returnValue), {once: true});
+          dialog.showModal();
+        });
+        if (mode !== "safe" && mode !== "kill") return;
+        await api("/api/server/stop", {method: "POST", body: JSON.stringify({instance_id: instanceId, mode})});
+        toast(mode === "safe" ? "Safe shutdown requested" : "Server killed");
+        await refresh();
+        return;
+      }
+      await api("/api/server/stop", {method: "POST", body: JSON.stringify({instance_id: instanceId})});
+    }
     if (action === "restart") await api("/api/server/restart", { method: "POST", body: JSON.stringify({ instance_id: selectedInstanceId(), update: document.querySelector("#updateAction").checked }) });
     if (action === "update") await api("/api/server/update", { method: "POST", body: JSON.stringify({ instance_id: selectedInstanceId() }) });
     if (action === "saveRawConfig") {

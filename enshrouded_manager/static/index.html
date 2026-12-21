@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ESM-Z</title>
-    <link rel="stylesheet" href="/styles.css?v=20261217-file-selection">
+    <link rel="stylesheet" href="/styles.css?v=20261220-stop-kill">
 </head>
 <body>
   <div id="login" class="login hidden">
@@ -600,6 +600,17 @@
 
     <div id="toast"></div>
   </main>
+  <dialog id="serverStopDialog" aria-labelledby="serverStopTitle">
+    <h2 id="serverStopTitle">Stop Bellwright server</h2>
+    <p id="serverStopName"></p>
+    <form method="dialog" class="stop-options">
+      <button value="safe" autofocus>Shut Down Safely</button>
+      <p>Notify players, wait 1 minute, confirm a world save, then shut down.</p>
+      <button value="kill" class="kill-button">Hard Kill Now</button>
+      <p>Terminate immediately. Unsaved progress may be lost.</p>
+      <button value="cancel">Cancel</button>
+    </form>
+  </dialog>
   <dialog id="managerUpdateProgress" aria-labelledby="updateProgressTitle">
     <h2 id="updateProgressTitle">Updating ESM-Z</h2>
     <p id="updateProgressMessage" role="status" aria-live="polite">Preparing update.</p>
@@ -608,7 +619,7 @@
     <button id="closeUpdateProgress" type="button" hidden>Close</button>
   </dialog>
   <script src="/logs.js?v=20261106-downloads"></script>
-  <script src="/app.js?v=20261219-world-settings"></script>
+  <script src="/app.js?v=20261220-stop-kill"></script>
   <script src="/bellwright-world-settings.js?v=20261219-world-settings"></script>
   <script src="/mods.js?v=20261215-game-labels"></script>
   <script src="/bellwright-mods.js?v=20261218-workshop-updates"></script>
