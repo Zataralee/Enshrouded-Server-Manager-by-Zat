@@ -252,6 +252,38 @@ dd { margin: 0; }
   height: auto;
   padding: 8px 10px;
 }
+#bellwrightVillagePactStatus[data-state="ready"] { color: var(--accent-2); }
+#bellwrightVillagePactStatus[data-state="error"] { color: var(--danger); }
+#bellwrightVillagePactStatus[data-state="loading"],
+#bellwrightVillagePactStatus[data-state="warning"],
+#bellwrightVillagePactStatus[data-state="stale"] { color: var(--accent); }
+#bellwrightVillagePact { margin-top: 16px; }
+#bellwrightVillagePactStatus { margin-bottom: 14px; }
+#bellwrightVillagePactDetails {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  max-height: none;
+  overflow: visible;
+}
+#bellwrightVillagePactDetails > div,
+#bellwrightVillagePactDetails > details {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+#bellwrightVillagePactDetails > div > div { margin-top: 5px; color: var(--muted); }
+#bellwrightVillagePactDetails > details,
+#bellwrightVillagePactDetails > .wide,
+#bellwrightVillagePactDetails > .form-note { grid-column: 1 / -1; }
+#bellwrightVillagePactDetails > .form-note { margin-top: 4px; }
+@media (max-width: 1200px) {
+  #bellwrightVillagePactDetails { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  #bellwrightVillagePactDetails { grid-template-columns: 1fr; }
+}
 #bellwrightFilesList button[aria-pressed="true"] {
   border-color: var(--accent);
   box-shadow: inset 3px 0 var(--accent);

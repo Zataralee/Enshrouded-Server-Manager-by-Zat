@@ -28,9 +28,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlparse
 
 
-APP_VERSION = "0.9.8.3a"
+APP_VERSION = "0.9.8.4a"
 UPDATE_RESTART_PROTOCOL = 1
 UPDATE_LOG = [
+    {
+        "version": "0.9.8.4a",
+        "date": "2026-12-23",
+        "changes": [
+            "Added Village Pact diagnostics for Bellwright, including bridge health, network size and inventory status.",
+        ],
+    },
     {
         "version": "0.9.8.3a",
         "date": "2026-12-20",
@@ -424,6 +431,7 @@ import eml_updates
 import bellwright_mods
 import bellwright_files
 import bellwright_admin
+import bellwright_village_pact
 BUNDLED_VENDOR_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "vendor"
 DATA_DIR = APP_DIR / "data"
 MANAGER_CONFIG = DATA_DIR / "manager_config.json"
@@ -4693,10 +4701,14 @@ class Handler(SimpleHTTPRequestHandler):
                     if route.path.endswith("/download"):
                         return self.download_file(*bellwright_files.open_download(inst["path"], query.get("path", [""])[0]))
                     return self.send_json(bellwright_files.read(inst["path"], query.get("path", [""])[0]))
-                if route.path in {"/api/bellwright/mods", "/api/bellwright/mods/config", "/api/bellwright/mods/updates"}:
+                if route.path in {"/api/bellwright/mods", "/api/bellwright/mods/config", "/api/bellwright/mods/updates",
+                                   "/api/bellwright/mods/village-pact"}:
                     if not self.require_perm("mods"):
                         return
                     query = parse_qs(route.query)
+                    if route.path.endswith("/village-pact"):
+                        inst = bellwright_files_instance(self.current_user(), query.get("instance_id", [None])[0])
+                        return self.send_json(bellwright_village_pact.readiness(inst["path"], supervisor(inst["id"]).status()))
                     inst = get_instance_for_user(self.current_user(), query.get("instance_id", [None])[0])
                     if inst["id"] != query.get("instance_id", [None])[0] or not is_bellwright(inst):
                         raise PermissionError("Select a Bellwright server to manage its mods.")

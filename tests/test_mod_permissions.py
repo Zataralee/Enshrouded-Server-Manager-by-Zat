@@ -148,6 +148,25 @@ class ModPermissionsTests(unittest.TestCase):
         self.assertEqual(200, self.request("/api/server/restart-now", "POST"))
         sup.restart_now.assert_called_once_with(update_first=False)
 
+    def test_village_pact_diagnostics_require_mods_and_exact_bellwright_scope(self):
+        manager.update_instance_metadata(self.assigned["id"], game="bellwright")
+        manager.update_instance_metadata(self.foreign["id"], game="bellwright")
+        user = manager.create_manager_user({"username": "village-pact-operator", "password": "test",
+                                            "assigned_instance_ids": [self.assigned["id"], self.owned["id"]]})
+        self.start_http(user)
+        route = "/api/bellwright/mods/village-pact"
+        with mock.patch.object(manager.bellwright_village_pact, "readiness", return_value={"state": "ready"}) as reader:
+            self.assertEqual(403, self.request(route))
+            manager.update_manager_user(user["id"], {"permissions": ["mods"]})
+            for target in (self.foreign["id"], self.owned["id"], "unknown"):
+                self.assertEqual(403, self.request(route, instance=target))
+            reader.assert_not_called()
+            self.assertEqual(200, self.request(route))
+            reader.assert_called_once_with(self.assigned["path"], {"running": False})
+            manager.update_instance_metadata(self.assigned["id"], path=str(manager.DATA_DIR))
+            self.assertEqual(403, self.request(route))
+            reader.assert_called_once()
+
     def test_bellwright_files_requires_grant_and_exact_server_scope(self):
         for instance in (self.assigned, self.foreign):
             manager.update_instance_metadata(instance["id"], game="bellwright")
